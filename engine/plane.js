@@ -349,7 +349,6 @@ export function plantPlanes(app, trees, { paintH = 1.5 } = {}){
     if (sunV.lengthSq() < 1e-6) sunV.set(0, 1, 0);
     PU.uSunV.value.copy(sunV).transformDirection(camera.matrixWorldInverse);
   });
-  console.info(`法桐 ${trees.length} 棵：枝 ${out.segs.length}、小枝 ${out.twigs.length}、叶 ${out.leaves.length}、叶云 ${out.lumps.length}、果球 ${out.balls.length}`);
   return out;
 }
 

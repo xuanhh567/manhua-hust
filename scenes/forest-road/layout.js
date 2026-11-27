@@ -5,11 +5,12 @@
 // OSM 里没有、按实拍补的：法桐行（株距 7 m）、路的横断面（双车道 7 m、黄色中线、两边带树池的人行道）、
 //   东操场东侧的绿色铁栅栏、树林里的树（香樟）、树下停的电动车、路灯、行人和骑车的人
 import { THREE, C, R, rr, gauss, mulberry32, toon, mesh, tmp } from '../../engine/ctx.js';
-import { building } from '../../engine/building.js';
+import { building, addCollider } from '../../engine/building.js';
 import { plantPlanes, planeLeafCarpet, planeLeafFall } from '../../engine/plane.js';
 import { plantCamphors } from '../../engine/camphor.js';
 import { rider } from '../../engine/rider.js';
-import { lanternLamp, scooter, bike, person, photographer, shuttle, addLampPools } from '../../engine/props.js';
+import { lanternLamp, scooter, bike, photographer, shuttle, addLampPools } from '../../engine/props.js';
+import { walker, figure } from '../../engine/people.js';
 import osm from './osm.json';
 
 export const GROUND_Y = 0.12;
@@ -18,9 +19,12 @@ export const ROAD = [-3.5, 3.5];                              // 启明路：双
 export const WALK_W = [-7.5, -3.6], WALK_E = [3.6, 7.5];      // 两侧人行道（树池在中间）
 export const TREE_X = 5.2;                                    // 法桐行到路中线的距离
 export const TREE_DZ = 7;                                     // 株距
-export const YUNYUAN_Z = 44;                                  // 韵苑路路口（路东）
+export const YUNYUAN_Z = 44.8, YUNYUAN_HW = 3.5;              // 韵苑路路口（路东）：OSM w1228689194 中线 z 44.8，宽 7 m
 export const FENCE_X = -47.97;                                // 东操场东边界（OSM），沿它立铁栅栏
-const CROSS = [[-1, 7.5], [-1, -43.2], [1, -44.2], [1, 7.9]]; // 横穿绿化带的小路接到启明路的地方（OSM）：[哪一侧, z]
+// 接到启明路两侧人行道上的小路和服务路（OSM）：[哪一侧, z, 半宽]。法桐只避开 |z - cz| < 2.2 的（树池在人行道中间，小路口两边照样种），
+//   路东的电动车把每个路口都让出来（车停在人行道外沿，正好挡在小路进人行道的地方）
+const CROSS = [[-1, 7.5, 1], [-1, -43.2, 1], [1, -44.5, 1], [1, 7.9, 2], [1, 18.0, 2], [1, 38.9, 1], [1, 49.9, 1]];
+const TREE_CROSS = [[-1, 7.5], [-1, -43.2], [1, -44.2], [1, 7.9], [1, 18.0]];
 export const TREE_Z = [];
 for (let z = Z0 + 3; z < Z1 - 1; z += TREE_DZ) TREE_Z.push(z);
 
@@ -72,11 +76,17 @@ function ribbonGeo(lines, w, y){
       if (!ib) b = cutTo(a, b); else if (!ia) a = cutTo(b, a);
       const dx = b[0] - a[0], dz = b[1] - a[1], L = Math.hypot(dx, dz);
       if (L < 1e-3) continue;
-      // 两头各往外延长半个路宽，拐角处不留缺口
-      const ux = dx / L, uz = dz / L, e = w / 2, nx = -uz * e, nz = ux * e, n = pos.length / 3;
+      // 两头各往外延长半个路宽，拐角处不留缺口；整块再裁到底座里（截到底座边上的那头、斜着穿出边界的带子都不会伸到底座外面悬空）
+      const ux = dx / L, uz = dz / L, e = w / 2, nx = -uz * e, nz = ux * e;
       const a2 = [a[0] - ux * e * (i ? 1 : 0), a[1] - uz * e * (i ? 1 : 0)], b2 = [b[0] + ux * e, b[1] + uz * e];
-      pos.push(a2[0] + nx, y, a2[1] + nz, a2[0] - nx, y, a2[1] - nz, b2[0] + nx, y, b2[1] + nz, b2[0] - nx, y, b2[1] - nz);
-      idx.push(n, n + 2, n + 1, n + 1, n + 2, n + 3);
+      const q = clipPoly([[a2[0] + nx, a2[1] + nz], [b2[0] + nx, b2[1] + nz], [b2[0] - nx, b2[1] - nz], [a2[0] - nx, a2[1] - nz]]);
+      if (q.length < 3) continue;
+      // 凸多边形扇形三角化，三角形统一朝上（俯视逆时针）
+      let area = 0;
+      for (let j = 0; j < q.length; j++){ const p0 = q[j], p1 = q[(j + 1) % q.length]; area += p0[0] * p1[1] - p1[0] * p0[1]; }
+      const n = pos.length / 3;
+      for (const [x, z] of q) pos.push(x, y, z);
+      for (let j = 1; j + 1 < q.length; j++) area < 0 ? idx.push(n, n + j, n + j + 1) : idx.push(n, n + j + 1, n + j);
     }
   }
   const g = new THREE.BufferGeometry();
@@ -147,16 +157,25 @@ export function build(app){
 
   /* ---------- 启明路：双车道、黄色中线、两侧带树池的人行道 ---------- */
   const paveMat = toon('#cfc8b9'), roadMat = toon('#66686c'), curbMat = toon('#e4e0d8'), pitMat = toon('#6a5a48');
+  const lineMat = toon('#f2f0ea'), yellowMat = toon('#e8b830');
   for (const m of [roadMat, paveMat, asphMat, pathMat, plazaMat]) addLampPools(m, { radius: 3.0 });
   slab(app, paveMat, WALK_W, [Z0, Z1], GROUND_Y);
-  slab(app, paveMat, WALK_E, [Z0, YUNYUAN_Z - 4], GROUND_Y);
-  slab(app, paveMat, WALK_E, [YUNYUAN_Z + 4, Z1], GROUND_Y);
+  const YS = YUNYUAN_Z - YUNYUAN_HW, YN = YUNYUAN_Z + YUNYUAN_HW;   // 路口南北两边
+  slab(app, paveMat, WALK_E, [Z0, YS], GROUND_Y);
+  slab(app, paveMat, WALK_E, [YN, Z1], GROUND_Y);
   slab(app, roadMat, ROAD, [Z0, Z1], 0.08);
-  slab(app, roadMat, [ROAD[1], WALK_E[1] + 0.6], [YUNYUAN_Z - 4, YUNYUAN_Z + 4], 0.078);   // 韵苑路路口
-  for (const x of ROAD) slab(app, curbMat, [x - 0.12, x + 0.12], [Z0, Z1], 0.17);
-  const lineMat = toon('#f2f0ea'), yellowMat = toon('#e8b830');
-  for (const x of [ROAD[0] + 0.3, ROAD[1] - 0.3]) slab(app, lineMat, [x - 0.07, x + 0.07], [Z0, Z1], 0.085, 0.01);
+  slab(app, roadMat, [ROAD[1], WALK_E[1] + 0.6], [YS, YN], 0.078);   // 韵苑路路口
+  // 路缘石和白色边线：路东的在韵苑路路口断开
+  for (const [x, zs] of [[ROAD[0], [[Z0, Z1]]], [ROAD[1], [[Z0, YS], [YN, Z1]]]]){
+    for (const zz of zs){
+      slab(app, curbMat, [x - 0.12, x + 0.12], zz, 0.17);
+      const lx = x - Math.sign(x) * 0.3;
+      slab(app, lineMat, [lx - 0.07, lx + 0.07], zz, 0.085, 0.01);
+    }
+  }
   slab(app, yellowMat, [-0.08, 0.08], [Z0, Z1], 0.085, 0.01);
+  // 脚下的地面高度：路面 0.08，韵苑路路口 0.078，人行道 0.12
+  const groundAt = (x, z) => Math.abs(x) < ROAD[1] ? 0.08 : (x > 0 && Math.abs(z - YUNYUAN_Z) < YUNYUAN_HW ? 0.078 : GROUND_Y);
 
   const ASPH = C('#66686c'), ASPH_SNOW = C('#dfe5ea');
   app.onApply((cur) => {
@@ -187,6 +206,7 @@ export function build(app){
     posts.forEach((z, i) => { M.compose(P.set(FENCE_X, 0, z), Q.identity(), S.set(1, 1, 1)); postI.setMatrixAt(i, M); });
     postI.castShadow = true; world.add(postI);
     slab(app, toon('#2f6b45'), [FENCE_X - 0.04, FENCE_X + 0.04], [Z0, Z1], 2.46, 0.08);
+    addCollider(app, { x: FENCE_X, z: (Z0 + Z1) / 2, hx: 0.05, hz: LEN / 2, y1: 2.5, top: false });   // 自由视角穿不过栅栏
   }
 
   /* ---------- 楼：韵苑四栋（OSM 轮廓约 76 m × 14 m，6 层），长边东西向，正面朝南 ---------- */
@@ -202,13 +222,18 @@ export function build(app){
   TREE_Z.forEach((z, i) => {
     for (const s of [-1, 1]){
       if (s > 0 && Math.abs(z - YUNYUAN_Z) < 5.5) continue;
-      if (CROSS.some(([cs, cz]) => cs === s && Math.abs(z - cz) < 2.2)) continue;
+      if (TREE_CROSS.some(([cs, cz]) => cs === s && Math.abs(z - cz) < 2.2)) continue;
       const t = { x: s * (TREE_X + rr(-0.12, 0.12)), y: GROUND_Y, z: z + rr(-0.35, 0.35), h: rr(16, 19), side: s,
         r: rr(5.6, 6.4), rz: rr(4.8, 5.4), reach: rr(2.2, 2.7), clipX: 0.7, seed: 500 + i * 17 + (s > 0 ? 7 : 0) };
       trees.push(t); pits.push([t.x, t.z]);
     }
   });
+  // 路东 z≈10、17 两棵正好落在 7.9 和 18 两个服务路口上不种，两口中间补一棵，免得树行断出 21 m 的空档
+  // （参数写死、不取全局随机数，后面的布局不跟着变；离两个路口的边各 ≥1.7 m）
+  { const t = { x: TREE_X + 0.04, y: GROUND_Y, z: 13.5, h: 17.4, side: 1, r: 6.0, rz: 5.1, reach: 2.45, clipX: 0.7, seed: 693 };
+    trees.push(t); pits.push([t.x, t.z]); }
   plantPlanes(app, trees);
+  for (const t of trees) addCollider(app, { x: t.x, z: t.z, hx: 0.4, hz: 0.4, y1: 4, top: false });   // 自由视角：树干
   const pitI = new THREE.InstancedMesh(new THREE.BoxGeometry(1.5, 0.04, 1.5), pitMat, pits.length);
   pits.forEach(([x, z], i) => { M.compose(P.set(x, GROUND_Y + 0.005, z), Q.identity(), S.set(1, 1, 1)); pitI.setMatrixAt(i, M); });
   pitI.receiveShadow = true; world.add(pitI);
@@ -225,7 +250,7 @@ export function build(app){
     const z = lrr(Z0 + 0.5, Z1 - 0.5);
     const onRoad = x > ROAD[0] && x < ROAD[1];
     if (!onRoad && Math.abs(x) > WALK_E[1]) continue;
-    if (!onRoad && x > 0 && Math.abs(z - YUNYUAN_Z) < 4) continue;
+    if (!onRoad && x > 0 && Math.abs(z - YUNYUAN_Z) < YUNYUAN_HW) continue;
     fallen.push({ x, y: (onRoad ? 0.08 : GROUND_Y) + 0.004 + lr() * 0.004, z });
   }
   const carpet = planeLeafCarpet(app, fallen);
@@ -249,53 +274,91 @@ export function build(app){
   }
   for (const [x, z] of [[-30, -20], [-24, -36], [-33, -50], [17, -30], [20, -12]]) cams.push({ x: x + crr(-1, 1), y: 0, z: z + crr(-1, 1), h: crr(9, 11), r: crr(3.4, 4.2), seed: 760 + cams.length });
   plantCamphors(app, cams);
+  for (const t of cams) addCollider(app, { x: t.x, z: t.z, hx: 0.4, hz: 0.4, y1: 3, top: false });
 
   /* ---------- 路灯、树下的电动车和单车（按实拍补） ---------- */
-  for (const z of [-50, -29, -8, 13, 34]) lanternLamp(app, WALK_E[1] - 0.35, z, { lightOffset: [-1.6, 0] });
-  for (const z of [-40, -19, 2, 23, 47]) lanternLamp(app, WALK_W[0] + 0.35, z, { lightOffset: [1.6, 0] });
+  const LAMP_E = [-50, -29, -8, 13, 34], LAMP_W = [-40, -19, 2, 23, 47];
+  const lamps = [...LAMP_E.map(z => [WALK_E[1] - 0.35, z, -1.6]), ...LAMP_W.map(z => [WALK_W[0] + 0.35, z, 1.6])];
+  for (const [x, z, o] of lamps){
+    const g = lanternLamp(app, x, z, { lightOffset: [o, 0] });
+    // 夜里灯头的光晕：引擎默认直径 1.8 m，灯杆被法桐树干挡住时只剩一个大光盘浮在树冠高度，这里缩到和灯头相称
+    for (const c of g.children) if (c.isSprite) c.scale.setScalar(1.1);
+    addCollider(app, { x, z, hx: 0.25, hz: 0.25, y1: 4.4, top: false });
+  }
   const scooterCols = ['#ece9e2', '#2b2b2b', '#9cc3d9', '#ece9e2', '#e8a3b5', '#8a8f96', '#d94f45', '#f08a24', '#3a3f4a'];
   let k = 0;
-  for (let z = Z0 + 1.5; z < Z1 - 1; z += rr(0.7, 0.9)){
-    if (pits.some(([px, pz]) => px > 0 && Math.abs(pz - z) < 1.0)) continue;
-    if (Math.abs(z - YUNYUAN_Z) < 5) continue;
-    if (CROSS.some(([cs, cz]) => cs > 0 && Math.abs(z - cz) < 1.6)) continue;
-    if (R() < 0.3){ z += rr(0.8, 2.5); continue; }
-    const v = R() < 0.2 ? bike(['#2f2f2f', '#f2c230', '#3f7cc8'][k % 3], true) : scooter(scooterCols[k % scooterCols.length]);
-    v.position.set(rr(6.4, 6.8), GROUND_Y, z);
+  const vbox = new THREE.Box3();
+  for (let z = Z0 + 1.5; z < Z1 - 1; z += rr(0.8, 1.0)){   // 间距 ≥ 0.8 m：车把宽 0.58，车身各转 ±0.2 时车把才不会互相插进去
+    // 车横着停，占 z 约 ±0.55：让开树池、路灯、韵苑路路口和每个小路口
+    if (pits.some(([px, pz]) => px > 0 && Math.abs(pz - z) < 1.2)) continue;
+    if (LAMP_E.some(lz => Math.abs(lz - z) < 0.7)) continue;
+    if (Math.abs(z - YUNYUAN_Z) < YUNYUAN_HW + 0.6) continue;
+    if (CROSS.some(([cs, cz, hw]) => cs > 0 && Math.abs(z - cz) < hw + 0.6)) continue;
+    if (R() < 0.2){ z += rr(0.8, 2.5); continue; }
+    const isBike = R() < 0.2;
+    const v = isBike ? bike(['#2f2f2f', '#f2c230', '#3f7cc8'][k % 3], true) : scooter(scooterCols[k % scooterCols.length]);
+    // 引擎里车轮最低点比 y=0 低一点（电动车 3 cm、自行车 1.5 cm），抬起来让轮子正好落在人行道上
+    v.position.set(rr(6.4, 6.8), GROUND_Y + (isBike ? 0.015 : 0.03), z);
     v.rotation.y = -Math.PI / 2 + rr(-0.2, 0.2);
     world.add(v); k++;
+    v.updateMatrixWorld(true); vbox.setFromObject(v);
+    addCollider(app, { x: (vbox.min.x + vbox.max.x) / 2, z: (vbox.min.z + vbox.max.z) / 2, hx: (vbox.max.x - vbox.min.x) / 2, hz: (vbox.max.z - vbox.min.z) / 2, y1: vbox.max.y, top: false });
   }
 
   /* ---------- 人：骑车的、走路的、树下拍照的 ---------- */
-  photographer(app, '#2c2c30', '#3b3f4a', -6.2, -16, 0.6, 'stand');
-  photographer(app, '#e9e2d4', '#2f3340', 6.0, 30.5, -2.6, 'crouch');
-  // 靠右行：往北（-z）的走东半幅（x > 0），往南（+z）的走西半幅（x < 0）
-  const movers = [
-    { g: rider(app, '#e9eef5', '#2f3542', '#f2c230'), x: 1.9, z: 20, dir: -1, speed: 3.6, bob: 0.01 },
-    { g: rider(app, '#c94f45', '#2b2b30', '#2f2f2f'), x: -2.1, z: -30, dir: 1, speed: 3.2, bob: 0.01 },
-    { g: rider(app, '#2f5d8c', '#2b2b30', '#f2c230'), x: -1.6, z: 8, dir: 1, speed: 3.9, bob: 0.01 },
-    { g: rider(app, '#f2d4dc', '#3b4a6b', '#3f7cc8'), x: 2.4, z: -40, dir: -1, speed: 4.0, bob: 0.01 },
-    { g: person(app, '#c9b79a', '#3b4a6b'), x: 4.4, z: -20, dir: 1, speed: 0.9, bob: 0.06 },
-    { g: person(app, '#2f5d8c', '#2f3542'), x: -4.4, z: 12, dir: -1, speed: 0.8, bob: 0.06 },
-    { g: person(app, '#e9e4da', '#5a4a3a'), x: -6.6, z: 30, dir: -1, speed: 0.85, bob: 0.06 },
-    { g: person(app, '#f2c230', '#2b2b30'), x: 4.6, z: -44, dir: 1, speed: 0.95, bob: 0.06 },
+  // 拍照的两个人都在法桐线上、两个树池中间：不挡行人走的那条带，离树干、电动车都有空
+  const ph1 = photographer(app, '#2c2c30', '#3b3f4a', -5.2, -14.5, 0.6, 'stand');
+  const ph2 = photographer(app, '#e9e2d4', '#2f3340', 5.0, 27.8, -2.6, 'crouch');
+  for (const p of [ph1, ph2]) addCollider(app, { x: p.position.x, z: p.position.z, hx: 0.3, hz: 0.3, y1: 1.7, top: false });
+  // 分道走，谁也不穿过谁：
+  //   路东半幅（往北，-z）：两个骑车人贴着路缘骑（x 2.9），车速一样，永远追不上；漫游镜头在他们左边（x≈1.2），只会被从旁边超过
+  //   路西半幅（往南，+z）：电瓶车走车道中间（x -1.3，车身 -2.16 到 -0.44），两个骑车人贴路缘（x -2.9），从电瓶车左边隔 0.4 m 超过去
+  //   行人：路东走路缘和树池之间那条 0.7 m 宽的人行带（x 3.98），路西走树池和路灯之间的外侧（x -6.5）；同一条带上同向同速
+  const RIDE_Y = 0.08 + 0.015;   // 自行车车轮最低点比 y=0 低 1.5 cm
+  const riders = [
+    { g: rider(app, '#e9eef5', '#2f3542', '#f2c230'), x: 2.9, z: 20, dir: -1, speed: 3.8, ph: 0 },
+    { g: rider(app, '#f2d4dc', '#3b4a6b', '#3f7cc8'), x: 2.9, z: -40, dir: -1, speed: 3.8, ph: 2.1 },
+    { g: rider(app, '#c94f45', '#2b2b30', '#2f2f2f'), x: -2.9, z: -30, dir: 1, speed: 3.5, ph: 4.0 },
+    { g: rider(app, '#2f5d8c', '#2b2b30', '#f2c230'), x: -2.9, z: 8, dir: 1, speed: 3.5, ph: 5.3 },
+  ];
+  const walkers = [
+    { w: walker(app, { seed: 31, coat: '#c9b79a', pants: '#3b4a6b', phase: 0.3 }), x: 3.98, z: -20, dir: 1, speed: 0.9 },
+    { w: walker(app, { seed: 32, coat: '#f2c230', pants: '#2b2b30', bag: 'backpack', phase: 1.9 }), x: 3.98, z: 33.5, dir: 1, speed: 0.9 },
+    { w: walker(app, { seed: 33, coat: '#e9e4da', pants: '#5a4a3a', phase: 1.1 }), x: -6.5, z: 30, dir: -1, speed: 0.85 },
+    { w: walker(app, { seed: 34, coat: '#2f5d8c', pants: '#2f3542', bag: 'backpack', phase: 2.6 }), x: -6.5, z: -23.5, dir: -1, speed: 0.85 },
   ];
   const car = shuttle(app);
-  car.position.set(1.8, 0.08, 0);
-  let carZ = 10;
+  car.position.set(-1.3, 0.08, 0);
+  // 引擎的电瓶车只有车身、座椅和顶棚，没人开：前排左边（车头朝 +z，左手是 +x）补一个司机和方向盘。
+  // 这辆车的座面在 1.27、顶棚底在 1.94，按真人坐上去头会顶穿顶棚，所以司机缩到 0.85、屁股落在车厢地板（白边顶 0.99）上，下半身埋在座椅里
+  {
+    const drv = figure(app, { seed: 41, coat: '#3f6f9a', pants: '#2b2b30' }, 'sit');
+    drv.scale.setScalar(0.85); drv.position.set(0.33, 0.99, 0.5); car.add(drv);
+    const wheelMat = toon('#26292a');
+    const wh = mesh(new THREE.TorusGeometry(0.16, 0.022, 6, 16), wheelMat, true, false);
+    wh.position.set(0.33, 1.5, 1.02); wh.rotation.x = -0.5; car.add(wh);
+    const col = mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.62, 6), wheelMat, true, false);
+    col.position.set(0.33, 1.23, 1.12); col.rotation.x = -0.45; car.add(col);
+  }
+  let carZ = -10;
   const ZMIN = Z0 + 2, ZMAX = Z1 - 1, ZSPAN = ZMAX - ZMIN;
   const wrapZ = (z) => ((z - ZMIN) % ZSPAN + ZSPAN) % ZSPAN + ZMIN;
   const edgeFade = (z) => THREE.MathUtils.clamp(Math.min(z - ZMIN, ZMAX - z) / 2.5, 0, 1);
   app.onUpdate((dt, T) => {
-    carZ = wrapZ(carZ - dt * 2.4);
-    car.position.z = carZ; car.rotation.y = Math.PI; car.scale.setScalar(Math.max(edgeFade(carZ), 0.001));
-    for (const w of movers){
+    carZ = wrapZ(carZ + dt * 2.4);
+    car.position.z = carZ; car.rotation.y = 0; car.scale.setScalar(Math.max(edgeFade(carZ), 0.001));
+    for (const w of riders){
       w.z = wrapZ(w.z + w.dir * w.speed * dt);
-      const f = Math.max(edgeFade(w.z), 0.001);
-      const y = (Math.abs(w.x) < ROAD[1] ? 0.08 : GROUND_Y) + Math.abs(Math.sin(T * w.speed * (w.bob > 0.02 ? 5 : 2))) * w.bob;
-      w.g.position.set(w.x, y, w.z); w.g.rotation.y = w.dir > 0 ? 0 : Math.PI; w.g.scale.setScalar(f);
+      w.g.position.set(w.x, RIDE_Y, w.z); w.g.rotation.y = w.dir > 0 ? 0 : Math.PI; w.g.scale.setScalar(Math.max(edgeFade(w.z), 0.001));
       // 蹬车：车轮半径 0.34 m，齿比约 2.5，曲柄角速度 = 车速 / 0.34 / 2.5
-      if (w.g.pedal) w.g.pedal(T * w.speed / 0.85 + w.x);
+      w.g.pedal(T * w.speed / 0.85 + w.ph);
+    }
+    for (const w of walkers){
+      w.z = wrapZ(w.z + w.dir * w.speed * dt);
+      const g = w.w.group;
+      g.position.set(w.x, groundAt(w.x, w.z), w.z); g.rotation.y = w.dir > 0 ? 0 : Math.PI;
+      g.scale.setScalar(Math.max(edgeFade(w.z), 0.001));
+      w.w.step(dt, w.speed);
     }
   });
 }
