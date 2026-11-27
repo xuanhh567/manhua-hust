@@ -153,8 +153,8 @@ export function createUI(app, nav, def){
     const parts = (location.hash || '').slice(1).split('-');
     if (parts.includes('clean')) document.body.classList.add('clean');
     const [se, td, view] = parts;
-    if (SEASON[se]) $('s-' + se).click();
-    if (TOD[td]) $('t-' + td).click();
+    if (Object.hasOwn(SEASON, se)) $('s-' + se).click();
+    if (Object.hasOwn(TOD, td)) $('t-' + td).click();
     const spot = def.spots.find(x => x.id === view);
     if (spot) nav.enterSpot(spot, true);
     else if (view === 'roam') nav.setRoam(true, 0.18);

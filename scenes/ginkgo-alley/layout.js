@@ -36,7 +36,7 @@ export function build(app){
   lawn.position.y = -0.25; world.add(lawn);
   const ROAD = C('#d8d0c0'), LEAF_GROUND = C('#e2bf6c'), ROAD_SNOW = C('#eef2f5');
   const roadMat = toon('#d8d0c0', { map: slabTex() });
-  addLampPools(roadMat);
+  addLampPools(roadMat, { radius: 2.4 });
   const road = mesh(new THREE.BoxGeometry(ALLEY * 2, 0.12, LEN), roadMat, false, true);
   road.position.y = 0.06; world.add(road);
 
@@ -79,16 +79,29 @@ export function build(app){
     x = THREE.MathUtils.clamp(x, -ALLEY + 0.1, ALLEY - 0.1);
     carpet.push({ x, y: GROUND_Y + 0.004 + R() * 0.006, z: rr(Z_END + 0.5, 42.6) });
   }
-  // 03 机位前一小堆翘边落叶（用局部随机数，不影响后面车和行人的位置）
-  const rp = mulberry32(303), rpr = (a, b) => a + (b - a) * rp();
-  for (let i = 0; i < 520; i++) carpet.push({ x: rpr(-2.8, 0.8), y: GROUND_Y + 0.004 + (i % 5) * 0.006, z: rpr(0.5, 5.0), tilt: 0.4, s: rpr(0.3, 0.46) });   // 03 镜头在 z=6，叶子离镜头至少 1 米
-  // 镜头离地 5 厘米时，画面下半部分只是镜头前 0.1–1 米的地面：这里再铺一层平贴的小叶子当前景
-  for (let i = 0; i < 160; i++) carpet.push({ x: rpr(-1.9, -0.1), y: GROUND_Y + 0.003 + (i % 4) * 0.003, z: rpr(5.0, 5.86), tilt: 0.12, s: rpr(0.2, 0.3) });
   const carpetI = leafCarpet(app, carpet);
-  addLampPools(carpetI.material);
+  addLampPools(carpetI.material, { radius: 2.4 });
+
+  // 03 机位前的翘边落叶堆：中心在 (-1, 2.8)，往外密度按高斯衰减，01 长焦和漫游里看不出边界
+  // 叶子会比 03 的镜头（离地 5 厘米）还高，要写深度，挡住后面的物体，叶子之间也按远近遮挡
+  // 用局部随机数，不影响后面车和行人的位置
+  const rp = mulberry32(303), rpr = (a, b) => a + (b - a) * rp();
+  const rg = () => { let u = 0, v = 0; while (!u) u = rp(); while (!v) v = rp(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+  const pile = [];
+  for (let n = 0; pile.length < 520 && n < 4000; n++){
+    const gx = rg(), gz = rg();
+    const z = 2.8 + gz * 1.1;
+    if (z > 5.0) continue;                                   // 03 镜头在 z=6，叶子离镜头至少 1 米
+    if (rp() > Math.exp(-0.5 * (gx * gx + gz * gz) * 0.6)) continue;
+    pile.push({ x: -1 + gx * 0.9, y: GROUND_Y + 0.004 + (pile.length % 5) * 0.006, z, tilt: 0.4, s: rpr(0.3, 0.46) });
+  }
+  // 镜头离地 5 厘米时，画面下半部分只是镜头前 0.1–1 米的地面：这里再铺一层几乎平贴的小叶子当前景
+  for (let i = 0; i < 160; i++) pile.push({ x: rpr(-1.9, -0.1), y: GROUND_Y + 0.003 + (i % 4) * 0.003, z: rpr(5.0, 5.86), tilt: 0.12, s: rpr(0.2, 0.3) });
+  const pileI = leafCarpet(app, pile, { depthWrite: true, fine: true });
+  addLampPools(pileI.material, { radius: 2.4 });
 
   /* ---------- 路灯、长椅、树间的电动车和单车、停着的车、石碑 ---------- */
-  for (const [s, z] of [[-1, -28], [1, -16], [-1, -4], [1, 8], [-1, 20], [1, 32]]) lanternLamp(app, s * 6.5, z, { lightOffset: [-s * 0.6, 0] });
+  for (const [s, z] of [[-1, -28], [1, -16], [-1, -4], [1, 8], [-1, 20], [1, 32]]) lanternLamp(app, s * 6.5, z, { lightOffset: [-s * 1.1, 0] });   // 光池中心在 ±5.4，半径 2.4，落在铺装以内
   bench(app, 6.4, -22, 0); bench(app, 6.4, 2.2, 0); bench(app, 6.4, 26.2, 0); bench(app, -6.4, -10, Math.PI); bench(app, -6.4, 14, Math.PI);
   const scooterCols = ['#ece9e2', '#f08a24', '#2b2b2b', '#9cc3d9', '#e6dcc4', '#ece9e2', '#d94f45'];
   let k = 0;

@@ -49,7 +49,9 @@ export function createSky(scene, opts = {}){
     sh.uniforms.uShade = cloudShade;
     sh.vertexShader = 'varying float vCloudNy;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
       #ifdef USE_INSTANCING
-        vCloudNy = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal).y;
+        // 非均匀缩放的法线要用逆转置：实例矩阵只有缩放和平移，按各轴缩放的平方除一下就是
+        vec3 cn = normal / vec3(dot(instanceMatrix[0].xyz, instanceMatrix[0].xyz), dot(instanceMatrix[1].xyz, instanceMatrix[1].xyz), dot(instanceMatrix[2].xyz, instanceMatrix[2].xyz));
+        vCloudNy = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * cn).y;
       #else
         vCloudNy = normalize(mat3(modelMatrix) * normal).y;
       #endif`);

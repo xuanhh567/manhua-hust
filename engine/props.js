@@ -92,14 +92,14 @@ export const lampSpots = [];
 const poolMats = new WeakSet();
 // 给地面类材质（toon、lambert、phong、standard，普通或实例化网格都行）加路灯光池，夜里按 cur.night 变亮。
 // 会和材质已有的 onBeforeCompile 串联；要在别的模块设好 onBeforeCompile 之后再调用。strength 为光池亮度
-export function addLampPools(mat, { strength = 0.8 } = {}){
+export function addLampPools(mat, { strength = 0.8, radius = 3.4 } = {}){
   if (poolMats.has(mat)) return mat;
   poolMats.add(mat);
   const prev = mat.onBeforeCompile;
   const prevKey = mat.customProgramCacheKey === THREE.Material.prototype.customProgramCacheKey
     ? ((src) => () => src)(prev.toString())
     : mat.customProgramCacheKey.bind(mat);
-  const s = strength.toFixed(3);
+  const s = strength.toFixed(3), r1 = radius.toFixed(3), r2 = (radius * 0.56).toFixed(3);
   mat.onBeforeCompile = function(sh, renderer){
     prev.call(this, sh, renderer);
     Object.assign(sh.uniforms, poolU);
@@ -121,12 +121,12 @@ export function addLampPools(mat, { strength = 0.8 } = {}){
     float lampPool = 0.0;
     for (int i = 0; i < ${LAMP_MAX}; i++){
       float d = distance(vLampW, uLampXZ[i]);
-      lampPool = max(lampPool, step(d, 3.4) * 0.55 + step(d, 1.9) * 0.45);
+      lampPool = max(lampPool, step(d, ${r1}) * 0.55 + step(d, ${r2}) * 0.45);
     }
     totalEmissiveRadiance += diffuseColor.rgb * vec3(1.0, 0.74, 0.45) * lampPool * uLampNight * ${s};
   }`);
   };
-  mat.customProgramCacheKey = function(){ return prevKey() + '|lampPools' + s; };
+  mat.customProgramCacheKey = function(){ return prevKey() + '|lampPools' + s + '|' + r1; };
   mat.needsUpdate = true;
   return mat;
 }

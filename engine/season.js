@@ -67,6 +67,16 @@ export function stepSeason(dt, reduceMotion){
   cur.top.lerp(tc.top, k); cur.hor.lerp(tc.hor, k); cur.bot.lerp(tc.bot, k); cur.fog.lerp(tc.fog, k); cur.glow.lerp(tc.glow, k);
   cur.night += (t.night - cur.night) * k;
   for (let i = 0; i < 9; i++) cur.ramp[i] += (tc.ramp[i] - cur.ramp[i]) * k;
+  // 剩下的差很小时直接对齐目标，再做最后一次重算：季节过渡约 2 秒收尾，不会拖着每帧重算几万个实例
+  const rest = Math.max(Math.abs(s.cScale - cur.cScale), Math.abs(s.mScale - cur.mScale), Math.abs(s.carpet - cur.carpet), Math.abs(s.snow - cur.snow),
+    Math.abs(tc.canopy.r - cur.canopy.r), Math.abs(tc.canopy.g - cur.canopy.g), Math.abs(tc.canopy.b - cur.canopy.b),
+    Math.abs(tc.mag.r - cur.mag.r), Math.abs(tc.mag.g - cur.mag.g), Math.abs(tc.mag.b - cur.mag.b));
+  if (rest > 0 && rest < 0.003){
+    cur.cScale = s.cScale; cur.mScale = s.mScale; cur.carpet = s.carpet; cur.snow = s.snow;
+    cur.canopy.copy(tc.canopy); cur.mag.copy(tc.mag);
+    flags.dirty = 2;
+    return;
+  }
   const after = cur.cScale + cur.mScale + cur.carpet + cur.snow + cur.canopy.r + cur.canopy.g + cur.mag.r + cur.mag.g;
   if (Math.abs(after - before) > 1e-5) flags.dirty = 2;
 }

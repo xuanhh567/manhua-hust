@@ -2,6 +2,7 @@
 // 另含满地落叶 leafCarpet
 import { THREE, C, R, rr, toon, tmp, UP, mulberry32, emissiveByInstanceColor } from './ctx.js';
 import { ginkgoGeo, ginkgoLowGeo, lumpyGeo } from './leaf.js';
+import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { SNOW } from './season.js';
 
 const EVER = C('#3f6e3c');
@@ -225,14 +226,29 @@ export function plantTrees(app, trees){
   const lumpMat = toon(0xffffff, { emissive: 0xffffff, emissiveIntensity: 0.3 }); canopyPatch(lumpMat, 'lump');
   const leafMat = toon(0xffffff, { side: THREE.DoubleSide, emissive: 0xffffff, emissiveIntensity: 0.3 }); canopyPatch(leafMat, 'leaf');
   const lodSets = [];
+  const canopyMeshes = {};
   if (lumpCards.length){
     const lumpI = new THREE.InstancedMesh(lumpyGeo(0.5, 2), lumpMat, lumpCards.length);
     const leafI = new THREE.InstancedMesh(ginkgoLowGeo(), leafMat, leafCards.length);
-    for (const [m, cs, cast] of [[lumpI, lumpCards, true], [leafI, leafCards, false]]){
-      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.castShadow = cast; m.receiveShadow = true; m.frustumCulled = false;
+    for (const [m, cs] of [[lumpI, lumpCards], [leafI, leafCards]]){
+      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.castShadow = false; m.receiveShadow = true; m.frustumCulled = false;
       m.setColorAt(0, C('#ffffff')); world.add(m); lodSets.push({ mesh: m, cards: cs });
     }
+    // 阴影代理：和云团共用实例矩阵，只用 80 面的二十面体进阴影 pass；主 pass 里不写颜色也不写深度
+    // （云团本身 180 面，再画一遍阴影太贵）
+    let proxyGeo = new THREE.IcosahedronGeometry(1, 1); proxyGeo.deleteAttribute('normal'); proxyGeo.deleteAttribute('uv');
+    proxyGeo = mergeVertices(proxyGeo); proxyGeo.computeVertexNormals();
+    const proxy = new THREE.InstancedMesh(proxyGeo, new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }), lumpCards.length);
+    proxy.instanceMatrix = lumpI.instanceMatrix;
+    proxy.castShadow = true; proxy.receiveShadow = false; proxy.frustumCulled = false;
+    world.add(proxy);
+    canopyMeshes.lump = lumpI; canopyMeshes.leaf = leafI; canopyMeshes.proxy = proxy;
   }
+  // 叶片的包围盒（满冠时），全景离得远时整批叶片不画
+  const leafBox = new THREE.Box3();
+  for (const c of leafCards) leafBox.expandByPoint(blobs[c.bi].p);
+  leafBox.expandByScalar(2.5);
+  let canopyOn = true;
 
   const base = new THREE.Color(), hsl = { h: 0, s: 0, l: 0 };
   app.onApply((cur, dirty) => {
@@ -280,6 +296,10 @@ export function plantTrees(app, trees){
     const gold = 1 - smoothstep(hsl.h, 0.15, 0.22);
     base.copy(cur.canopy).offsetHSL(0.006 * gold, 0.03 * gold, 0.02 * gold);
     const sc = Math.max(cur.cScale, 0.0001);
+    // 冬天树冠缩到 0：整批不画（主 pass 和阴影 pass 都省掉）
+    canopyOn = cur.cScale > 0.002;
+    if (canopyMeshes.lump){ canopyMeshes.lump.visible = canopyMeshes.proxy.visible = canopyOn; }
+    if (!canopyOn) return;
     for (const set of lodSets){
       set.cards.forEach((c, i) => {
         const b = blobs[c.bi];
@@ -298,6 +318,8 @@ export function plantTrees(app, trees){
   app.onFrame((camera) => {
     CAN_U.uCamPos.value.copy(camera.position);
     CAN_U.uZoom.value = clamp(Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) / Math.tan(THREE.MathUtils.degToRad(17)), 0.35, 1.6);
+    // 叶片只在镜头够近时才长出来；全景离所有叶片都远，整批跳过（省掉约 25 万顶点的顶点着色器）
+    if (canopyMeshes.leaf) canopyMeshes.leaf.visible = canopyOn && leafBox.distanceToPoint(camera.position) * CAN_U.uZoom.value * 0.82 < CAN_U.uFar.value;
     // 太阳方向转到视空间（镜头刚被 nav 挪过，先更新矩阵）
     camera.updateMatrixWorld();
     if (app.sun) sunV.copy(app.sun.position).sub(app.sun.target.position);
@@ -310,13 +332,17 @@ export function plantTrees(app, trees){
 // 满地落叶：spots 是 [{ x, y, z, tilt?, r?, s? }]，秋天铺开，其余季节收起
 // tilt（弧度，可选）：叶片按随机方向翘起最多这么多，用来在贴地机位前堆翘边的落叶；也可以给 [绕 x, 绕 z] 两个角
 // r（可选）是朝向，s（可选）是大小；不给就随机
-export function leafCarpet(app, spots){
+// opts.depthWrite：默认 false，平贴路面的落叶不写深度，不进描边，不会被画成深色短划（深度测试照常，仍会被人和车挡住）；
+//   这时叶子之间没有深度遮挡，按实例顺序先后画，所以按 z 从小到大排好（镜头都朝 -z 看，相当于从远到近）
+//   翘边叶堆要传 true：叶子比镜头还高时会盖住后面的物体，必须写深度，否则后面物体的墨线会透到叶子上
+// opts.fine：用带叶柄的细轮廓叶形（49 面）；默认用 11 面的低模，满地几千片时省很多
+export function leafCarpet(app, spots, { depthWrite = false, fine = false } = {}){
   const { M, Q, P, S, E } = tmp;
-  const geo = ginkgoGeo().rotateX(-Math.PI / 2);
+  if (!depthWrite) spots = [...spots].sort((a, b) => a.z - b.z);
+  const geo = (fine ? ginkgoGeo() : ginkgoLowGeo()).rotateX(-Math.PI / 2);
   const inst = new THREE.InstancedMesh(geo, toon(0xffffff, { side: THREE.DoubleSide }), spots.length);
   inst.receiveShadow = true;
-  // 落叶平贴在路面上，不写深度：不进描边，不会被画成深色短划；深度测试照常，仍会被人和车挡住
-  inst.material.depthWrite = false; inst.renderOrder = 1;
+  if (!depthWrite){ inst.material.depthWrite = false; inst.renderOrder = 1; }
   const cols = ['#f6c83a', '#efb52a', '#f9da62', '#e6a524', '#f3c640', '#ead06a'].map(C);
   const tr = mulberry32(5150);
   const yaw = new THREE.Quaternion();

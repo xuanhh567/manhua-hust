@@ -49,13 +49,12 @@ export function createNav(app, def){
     emit('spot', s);
     const near = s.near || NEAR;
     if (instant) setNear(near);
-    flyTo(new THREE.Vector3(...s.look), new THREE.Vector3(...s.at), spotFov(s), instant ? 0.001 : 2.0, () => setNear(near), { mm: s.mm });
+    flyTo(new THREE.Vector3(...s.look), new THREE.Vector3(...s.at), spotFov(s), instant ? 0.001 : 2.0, () => setNear(near), { mm: s.mm, nearMin: Math.min(near, camera.near) });
   }
   function goHome(){
-    setNear(NEAR);
     state.mode = 'fly-home'; state.spot = null;
     emit('home');
-    flyTo(homePos(), HOME.target, HOME.fov, 2.0, () => { state.mode = 'orbit'; controls.enabled = true; controls.update(); }, { home: true });
+    flyTo(homePos(), HOME.target, HOME.fov, 2.0, () => { setNear(NEAR); state.mode = 'orbit'; controls.enabled = true; controls.update(); }, { home: true, nearMin: camera.near });
   }
   function setRoam(on, startU = 0){
     if (on === (state.mode === 'roam')) return;
@@ -63,8 +62,12 @@ export function createNav(app, def){
       tween = null; controls.enabled = false; controls.autoRotate = false;
       setNear(NEAR);
       state.mode = 'roam'; state.spot = null; roamU = startU; camera.fov = fovFor(ROAM_MM); camera.updateProjectionMatrix();
+      viewOff = 0; camera.clearViewOffset();   // 漫游是硬切，画面偏移也直接归零，不要慢慢滑回来
       emit('roam', true);
-    } else if (state.mode === 'roam'){ emit('roam', false); goHome(); }
+    } else if (state.mode === 'roam'){
+      controls.target.copy(look);   // 从漫游时看着的点起飞，镜头不会先掉头
+      emit('roam', false); goHome();
+    }
   }
 
   // 横竖屏或窗口比例变了：按焦距重算视角；全景还在自动旋转（用户没动过）时，按新比例重摆距离
@@ -103,6 +106,8 @@ export function createNav(app, def){
       controls.target.lerpVectors(tween.a0, tween.a1, e);
       camera.fov = THREE.MathUtils.lerp(tween.f0, tween.f1, e); camera.updateProjectionMatrix();
       camera.lookAt(controls.target);
+      // 飞往或飞离贴地机位：近裁剪面跟着离地高度变，贴地时不切掉路面，升高后恢复默认、远处深度精度不受影响
+      if (tween.nearMin < NEAR) setNear(THREE.MathUtils.clamp((camera.position.y - app.groundY) * 0.8, tween.nearMin, NEAR));
       if (tween.t >= 1){ const d = tween.done; tween = null; d && d(); }
       return;
     }
