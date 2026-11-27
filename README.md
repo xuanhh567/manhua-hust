@@ -83,6 +83,14 @@ node build.mjs ginkgo-alley   # 只构建一个场景
 3. 在 `spots.js` 里定全景视角、机位和漫游路线
 4. `npm run build`，再 `./make-stills.sh <场景 id>` 和 `npm run build`
 
+## 真实位置
+
+场景按真实华科布局搭。`map/osm/hust.geojson` 是从 OpenStreetMap 下载的校区数据（`python3 tools/fetch_osm.py` 重新下载），楼的轮廓、路、水面、绿地都在里面。
+
+- `engine/geo.js`：经纬度和场景坐标（米）互相换算。约定：原点在 `{ lat, lon }`，未旋转时 +x 朝东、-z 朝北，`rot` 是场景 -z 轴相对正北的顺时针角（度）
+- `tools/osm_extract.py`：按经纬度裁出周围的真实要素，换算成场景坐标写进 `scenes/<id>/osm.json`，同时画一张俯视预览图核对
+- 每个场景的 `scene.json` 记录 `geo: { lat, lon, rot }`，主页地图按它放图钉
+
 ## 描边原理
 
 场景先渲染到离屏贴图，再对 1/深度 做二阶差分：平面上为 0，不出线；物体轮廓和折角处差分大，出线。阈值按像素视角归一化，远处和近处的线一样粗。
@@ -90,5 +98,7 @@ node build.mjs ginkgo-alley   # 只构建一个场景
 ## 许可
 
 代码以 MIT 许可发布。three.js 同样是 MIT 许可。
+
+`map/osm/` 和各场景的 `osm.json` 来自 OpenStreetMap，© OpenStreetMap contributors，以 [ODbL](https://www.openstreetmap.org/copyright) 许可发布。
 
 `scenes/*/photos/` 里的实拍照片是作者本人拍摄的作品，版权归作者所有，保留所有权利，不适用 MIT 许可；未经许可请勿转载或另作他用。
