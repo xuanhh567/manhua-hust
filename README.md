@@ -43,17 +43,19 @@ engine/              通用引擎
   ctx.js             公共工具：随机数、三渲二材质、临时对象
   season.js          四季和时段
   sky.js             天空和云
-  post.js            墨线描边后处理
+  post.js            后处理：墨线描边、丁达尔光束、辉光（网址加 ?fx=high|low|off 切质量）
   particles.js       飘落的叶子、花瓣、雪、萤火虫
   leaf.js            叶形几何
-  ginkgo.js          银杏、玉兰、常绿树；树冠远近渐变；满地落叶
+  ginkgo.js          银杏树冠远近渐变；满地落叶（立体叶片 + 路面落叶层 addLeafLitter）
   building.js        老式宿舍楼
   hall.js            新式教学楼（米黄墙、白窗套、楼梯间、正门雨棚）
   magnolia.js        玉兰：枝头一朵朵杯状花，远看成花簇；四季的花、叶、冬芽；树下落花
   camphor.js         香樟：刷白的树干、圆顶树冠，常绿
   pavilion.js        中式亭子：攒尖顶（四角或六角）、翘角、瓦垄、红柱、彩画、挂落、坐凳；通用的积雪着色 snowy
   pond.js            池塘：驳岸、三渲二倒影水面、冬天岸边结冰；岸石、圆汀步；四季的荷叶、荷花、莲蓬、枯梗
-  props.js           路灯、长椅、自行车、电动车、汽车、石碑、人物
+  props.js           路灯和地面光池、长椅、自行车、电动车、汽车、石碑
+  people.js          人物：发型、衣服、背包随种子变化；走路的人有骨骼步态
+  lightfx.js         手绘光柱
   nav.js             镜头：全景、机位、漫游
   ui.js              界面：机位按钮、卡片、季节和时段按钮
   template.html      页面外壳
@@ -84,6 +86,14 @@ node build.mjs ginkgo-alley   # 只构建一个场景
 3. 在 `spots.js` 里定全景视角、机位和漫游路线
 4. `npm run build`，再 `./make-stills.sh <场景 id>` 和 `npm run build`
 
+## 真实位置
+
+场景按真实华科布局搭。`map/osm/hust.geojson` 是从 OpenStreetMap 下载的校区数据（`python3 tools/fetch_osm.py` 重新下载），楼的轮廓、路、水面、绿地都在里面。
+
+- `engine/geo.js`：经纬度和场景坐标（米）互相换算。约定：原点在 `{ lat, lon }`，未旋转时 +x 朝东、-z 朝北，`rot` 是场景 -z 轴相对正北的顺时针角（度）
+- `tools/osm_extract.py`：按经纬度裁出周围的真实要素，换算成场景坐标写进 `scenes/<id>/osm.json`，同时画一张俯视预览图核对
+- 每个场景的 `scene.json` 记录 `geo: { lat, lon, rot }`，主页地图按它放图钉
+
 ## 描边原理
 
 场景先渲染到离屏贴图，再对 1/深度 做二阶差分：平面上为 0，不出线；物体轮廓和折角处差分大，出线。阈值按像素视角归一化，远处和近处的线一样粗。
@@ -91,5 +101,7 @@ node build.mjs ginkgo-alley   # 只构建一个场景
 ## 许可
 
 代码以 MIT 许可发布。three.js 同样是 MIT 许可。
+
+`map/osm/` 和各场景的 `osm.json` 来自 OpenStreetMap，© OpenStreetMap contributors，以 [ODbL](https://www.openstreetmap.org/copyright) 许可发布。
 
 `scenes/*/photos/` 里的实拍照片是作者本人拍摄的作品，版权归作者所有，保留所有权利，不适用 MIT 许可；未经许可请勿转载或另作他用。

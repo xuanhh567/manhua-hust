@@ -2,13 +2,15 @@
 import { THREE, reduceMotion, setRamp } from './ctx.js';
 import { stepSeason, state, cur, flags } from './season.js';
 import { createSky } from './sky.js';
-import { createPost } from './post.js';
+import { createPost, pickFx } from './post.js';
 import { createParticles } from './particles.js';
 import { createNav } from './nav.js';
 import { createUI, showStills } from './ui.js';
 
 // def: { title, coords, groundY, home, spots, roam, roamPeriod, roamFov, particles, build(app), fog? }
 //   fog：可选 { orbit: [near, far], close: [near, far] }，全景和机位/漫游时的雾距离（米），缺省 [110, 300] 和 [30, 190]
+//   fx：可选，光效质量 'high' | 'low' | 'off' 或 { rays, bloom, taps, div }，缺省按设备自动选（见 post.js 的 pickFx）；
+//     网址加 ?fx=high|low|off 可以临时覆盖（调试、录屏用）
 //   spots[i].shadow：可选 { at: [x, y, z], r, far, dist }，到位后把阴影相机收紧到 at 周围 ±r 米（近景阴影更细），
 //     太阳放在 at 沿太阳方向 dist 米处，far 是阴影相机远平面。只给静止、纵深小的机位用（比如树下仰拍）
 export function createApp(def){
@@ -53,7 +55,10 @@ export function createApp(def){
   const sky = createSky(scene, { dpr: DPR });
   def.build(app);
   const particles = createParticles(app, def.particles);
-  const post = createPost(renderer, DPR);
+  let fxWant = def.fx;
+  try { const m = /[?&]fx=(\w+)/.exec(location.search); if (m) fxWant = m[1]; } catch (e){}
+  const post = createPost(renderer, DPR, pickFx(fxWant));
+  app.post = post;   // 场景可以读 post.fx、改 post.tune
   const nav = createNav(app, def);
   const ui = createUI(app, nav, def);
 
@@ -113,7 +118,8 @@ export function createApp(def){
     ui.update();
     sky.update(dt, camera);
     for (const f of hooks.frame) f(camera);
-    post.render(scene, camera, cur);
+    // 全景时整片天空都是光源，光束压到 40%；机位和漫游时全开
+    post.render(scene, camera, cur, { raysMul: 0.4 + 0.6 * fogMix });
     if (first){ first = false; msg.hidden = true; }
     requestAnimationFrame(frame);
   }
