@@ -3,8 +3,8 @@
 // 斜着往外撑开成杯状，朝路中间的主枝更长更斜，两排树在路中间上空几乎合拢成隧道。树下仰拍时主枝从四周往天上放射。
 // 远处每簇小枝是一团叶云，镜头靠近时叶云收小、小枝梢头长出一片片掌状叶，叶子之间露出天空，逆光时叶子透亮。
 // 四季：3 月新叶刚冒出来，黄绿、稀；7 月浓绿；11 月金黄到橙褐，夹着少量黄绿；1 月落光，只剩挂在枝头的一串串果球。
-// 季节变化全在显卡里按 uniform 缩放，不重算实例矩阵。另含路面落叶 planeLeafCarpet
-import { THREE, C, tmp, UP, mulberry32, toon } from './ctx.js';
+// 季节变化全在显卡里按 uniform 缩放，不重算实例矩阵。另含路面落叶 planeLeafCarpet、飘落的法桐叶和春天的飞絮 planeLeafFall
+import { THREE, C, tmp, UP, mulberry32, toon, emissiveByInstanceColor, reduceMotion } from './ctx.js';
 import { lumpyGeo } from './leaf.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { SNOW, state } from './season.js';
@@ -21,14 +21,14 @@ const PSEASON = {
   autumn: { leaf: 0.92, size: 1, ball: 1, a: '#e7b046', b: '#c8752f', c: '#a9ad4a', ballC: '#7a5634', carpet: 1 },
   winter: { leaf: 0, size: 0.85, ball: 1, a: '#b48a52', b: '#8f6a40', c: '#9a8250', ballC: '#6a5036', carpet: 0.3 },
 };
-const NEAR = 14, FAR = 34;            // 叶片、果球的远近渐变（米），长焦按比例缩短，超广角按比例拉长
-const LUMP_NEAR = 9, LUMP_FAR = 28;   // 叶云的远近渐变：钻到树下时叶云收没，只剩叶片和叶缝里的天空（仰拍不会看到一个个圆饼）
+const NEAR = 16, FAR = 40;            // 叶片、果球的远近渐变（米），长焦按比例缩短，超广角按比例拉长
+const LUMP_NEAR = 11, LUMP_FAR = 34;  // 叶云的远近渐变：钻到树下时叶云收没，只剩叶片和叶缝里的天空（仰拍不会看到一个个圆饼）
 
 /* ---------- 共享 uniform ---------- */
 const PU = {
   uCamPos: { value: V() }, uZoom: { value: 1 },
   uSunV: { value: V(0, 0, -1) }, uTrans: { value: 0 },
-  uLeaf: { value: 1 }, uSize: { value: 1 }, uLump: { value: 1 }, uBall: { value: 1 },
+  uLeaf: { value: 1 }, uSize: { value: 1 }, uLump: { value: 1 }, uBall: { value: 1 }, uCoreN: { value: 0 },
   uA: { value: C('#4e8e3e') }, uB: { value: C('#3f7c37') }, uC: { value: C('#67a347') }, uBallC: { value: C('#7a5634') },
   uSnow: { value: 0 }, uSnowC: { value: SNOW }, uPaintY: { value: 1.6 },
   uBark0: { value: C('#7d775c') }, uBark1: { value: C('#b3b294') }, uBark2: { value: C('#e2ddc6') }, uPaint: { value: C('#f2f0ea') },
@@ -37,7 +37,8 @@ const PU = {
 // 顶点：vLod（0 远 1 近）、mh（每个实例的随机数，季节切换时一片片错开，也决定叶色）
 const VBODY = {
   leaf: 'transformed *= smoothstep(0.0, 0.35, vLod) * smoothstep(mh * 0.6, mh * 0.6 + 0.4, uLeaf) * uSize;',
-  lump: `float lodR = 1.0 - smoothstep(${LUMP_NEAR.toFixed(1)}, ${LUMP_FAR.toFixed(1)}, distance(lodC, uCamPos) * sqrt(uZoom) * (0.85 + 0.3 * mh));
+  // 树冠内芯（实例号小于 uCoreN）周围没有叶片，按 0.6 倍距离算：离得更远就收没，中距离不会剩下孤零零的圆饼
+  lump: `float lodR = 1.0 - smoothstep(${LUMP_NEAR.toFixed(1)}, ${LUMP_FAR.toFixed(1)}, distance(lodC, uCamPos) * sqrt(uZoom) * (0.85 + 0.3 * mh) * (float(gl_InstanceID) < uCoreN ? 0.6 : 1.0));
       transformed *= (1.0 - lodR) * (1.0 - lodR) * uLump;`,
   ball: 'transformed *= smoothstep(0.0, 0.4, vLod) * smoothstep(mh * 0.5, mh * 0.5 + 0.5, uBall);',
   carpet: '',
@@ -57,7 +58,7 @@ const TRANS_K = { leaf: 1.15, lump: 0.7, ball: 0.2, carpet: 0 };
 function patch(mat, role){
   mat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, PU);
-    sh.vertexShader = 'uniform vec3 uCamPos;\nuniform float uZoom, uLeaf, uSize, uLump, uBall;\nvarying float vLod, vVar;\n'
+    sh.vertexShader = 'uniform vec3 uCamPos;\nuniform float uZoom, uLeaf, uSize, uLump, uBall, uCoreN;\nvarying float vLod, vVar;\n'
       + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
       vLod = 0.0; vVar = 0.5; float mh = 0.5;
       #ifdef USE_INSTANCING
@@ -191,8 +192,8 @@ function grow(t, ti, out){
       out.twigs.push({ p: q, dir: td, len: tl });
       const tip = q.clone().addScaledVector(td, tl);
       pts.push(tip);
-      // 一根小枝梢头 4 片叶，朝外、朝上散开
-      for (let j = 0; j < 4; j++){
+      // 一根小枝梢头 5 片叶，朝外、朝上散开
+      for (let j = 0; j < 5; j++){
         const ld = td.clone().multiplyScalar(0.6).add(V(lr(-1, 1), lr(-0.3, 0.9), lr(-1, 1))).normalize();
         out.leaves.push({ p: tip.clone().addScaledVector(ld, lr(0.05, 0.42) * S).add(V(0, lr(-0.15, 0.1), 0)), d: ld, s: lr(0.62, 0.86) * S, spin: rnd() * 6.28, v: lr(0.86, 1.1) });
       }
@@ -210,7 +211,7 @@ function grow(t, ti, out){
     const a = j * 2.39996 + lr(-0.3, 0.3), u = lr(0.25, 0.6);
     const p = V(cc.x + Math.cos(a) * rx * u, cc.y + lr(-0.05, 0.45) * ry, cc.z + Math.sin(a) * rz * u);
     if (inside(p) > 1) continue;
-    out.lumps.push({ p, r: lr(1.5, 2.0) * S, rot: rnd() * 6.28, tilt: lr(-0.3, 0.3), v: lr(-1, 0.4) });
+    out.cores.push({ p, r: lr(1.5, 2.0) * S, rot: rnd() * 6.28, tilt: lr(-0.3, 0.3), v: lr(-1, 0.4) });
   }
   // 主枝：方位角均匀分开，第一根朝路中间；朝路中间的更斜、更长
   const n = t.leaders ?? (rnd() < 0.55 ? 3 : 4);
@@ -247,8 +248,11 @@ const _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion();
 export function plantPlanes(app, trees, { paintH = 1.5 } = {}){
   const { world } = app;
   const { M, S: SC } = tmp;
-  const out = { segs: [], twigs: [], leaves: [], lumps: [], balls: [] };
+  const out = { segs: [], twigs: [], leaves: [], lumps: [], cores: [], balls: [] };
   trees.forEach((t, i) => grow(t, i, out));
+  // 内芯排在叶云最前面，着色器按实例号认出来
+  PU.uCoreN.value = out.cores.length;
+  out.lumps = [...out.cores, ...out.lumps];
   PU.uPaintY.value = (app.groundY ?? 0) + paintH;
 
   /* 枝干：树干、主枝、各级枝条一个网格（斑驳树皮），小枝一个网格（灰褐） */
@@ -292,7 +296,7 @@ export function plantPlanes(app, trees, { paintH = 1.5 } = {}){
   const lumpMat = patch(toon(0xffffff, { emissive: 0xffffff, emissiveIntensity: 0.3 }), 'lump');
   const lumpI = new THREE.InstancedMesh(lumpyGeo(0.55, 1), lumpMat, Math.max(1, out.lumps.length));
   out.lumps.forEach((l, i) => {
-    M.compose(l.p, _q.setFromEuler(tmp.E.set(l.tilt, l.rot, l.tilt * 0.7)), SC.set(l.r, l.r * 0.72, l.r)); lumpI.setMatrixAt(i, M);
+    M.compose(l.p, _q.setFromEuler(tmp.E.set(l.tilt, l.rot, l.tilt * 0.7)), SC.set(l.r, l.r * 0.62, l.r)); lumpI.setMatrixAt(i, M);
     lumpI.setColorAt(i, col.setScalar(1 + l.v * 0.06));
   });
   const depthMat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
@@ -321,7 +325,7 @@ export function plantPlanes(app, trees, { paintH = 1.5 } = {}){
     m.a.lerp(tc.set(s.a), k); m.b.lerp(tc.set(s.b), k); m.c.lerp(tc.set(s.c), k); m.ballC.lerp(tc.set(s.ballC), k);
     PU.uLeaf.value = m.leaf; PU.uSize.value = m.size; PU.uBall.value = m.ball;
     // 叶云跟着叶量走：春天新叶稀，叶云小一圈；落光时为 0
-    PU.uLump.value = clamp(m.leaf * (0.55 + 0.45 * m.size), 0, 1);
+    PU.uLump.value = clamp(m.leaf * (0.2 + 0.8 * m.size) * (0.6 + 0.4 * m.leaf), 0, 1);
     PU.uA.value.copy(m.a); PU.uB.value.copy(m.b); PU.uC.value.copy(m.c); PU.uBallC.value.copy(m.ballC);
     lumpI.visible = PU.uLump.value > 0.003;
     ballI.visible = m.ball > 0.003;
@@ -382,5 +386,71 @@ export function planeLeafCarpet(app, spots){
     });
     inst.instanceMatrix.needsUpdate = true;
   });
+  return inst;
+}
+
+/* ---------- 飘落物：秋天的法桐叶、冬天零星的枯叶、春天果球散开的飞絮 ----------
+ * 引擎自带的飘叶是银杏叶形，这里换成掌状的法桐叶（场景里把引擎的 leaf、petal 出生区域藏到底座下面）。
+ * spawn(d, fresh) 给 d.p 赋出生位置（fresh 为真时在整个高度范围里随机，否则在树冠高度）
+ * 走透明队列、不写深度：会被树和楼挡住，但不进深度图，不会被描成黑点 */
+const FALL = {
+  autumn: { kind: 'leaf', share: 1, cols: ['#e3a843', '#cc7f33', '#eec05a', '#b9673a', '#d79a3c'] },
+  winter: { kind: 'leaf', share: 0.22, cols: ['#9a7046', '#86603c', '#b08a58'] },
+  spring: { kind: 'fluff', share: 1, cols: ['#f6f2e6', '#ffffff', '#ebe4cf'] },
+  summer: { kind: 'none', share: 0, cols: ['#ffffff'] },
+};
+export function planeLeafFall(app, spawn, count = 300){
+  const { M, Q, S, E } = tmp;
+  const groundY = app.groundY ?? 0;
+  const mat = toon(0xffffff, { side: THREE.DoubleSide, emissive: 0xffffff, emissiveIntensity: 0.3, transparent: true, depthWrite: false, forceSinglePass: true });
+  mat.onBeforeCompile = emissiveByInstanceColor;
+  mat.customProgramCacheKey = () => 'plane-fall';
+  const leafG = planeLeafGeo(); leafG.translate(0, -0.45, 0);
+  const fluffG = new THREE.IcosahedronGeometry(0.5, 0);
+  const inst = new THREE.InstancedMesh(leafG, mat, count);
+  inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  inst.frustumCulled = false; inst.renderOrder = 2; inst.visible = false;
+  app.world.add(inst);
+  const rnd = mulberry32(6161);
+  const parts = [];
+  for (let i = 0; i < count; i++){ parts.push({ p: V(), v: 1, ph: rnd() * 6.283, spin: 0.6 + rnd() * 1.6, s: 0.8 + rnd() * 0.4, on: rnd() }); inst.setColorAt(i, C('#ffffff')); }
+  let mode = '', amp = 0;
+  const reset = (d, fresh) => {
+    spawn(d, fresh);
+    d.v = FALL[mode].kind === 'fluff' ? 0.12 + rnd() * 0.18 : 0.6 + rnd() * 0.5;
+  };
+  app.onUpdate((dt, T) => {
+    if (mode !== state.season){
+      mode = state.season; amp = 0;
+      const f = FALL[mode] || FALL.summer;
+      inst.visible = f.kind !== 'none';
+      if (!inst.visible) return;
+      inst.geometry = f.kind === 'fluff' ? fluffG : leafG;
+      const cols = f.cols.map(C);
+      parts.forEach((d, i) => { reset(d, true); inst.setColorAt(i, cols[i % cols.length]); });
+      inst.instanceColor.needsUpdate = true;
+    }
+    if (!inst.visible) return;
+    const f = FALL[mode];
+    const fluff = f.kind === 'fluff';
+    amp = Math.min(1, amp + dt * 0.8);
+    if (reduceMotion) dt = 0;
+    parts.forEach((d, i) => {
+      const live = d.on < f.share;
+      if (live){
+        d.p.y -= d.v * dt;
+        const sw = fluff ? 0.45 : 0.8;
+        d.p.x += Math.sin(T * (fluff ? 0.5 : 1.3) + d.ph) * sw * dt;
+        d.p.z += Math.cos(T * (fluff ? 0.4 : 0.9) + d.ph) * sw * 0.6 * dt;
+        if (d.p.y < groundY + 0.05) reset(d, false);
+      }
+      // 叶子翻着落：绕两个轴转；飞絮只是慢慢转
+      Q.setFromEuler(E.set(T * d.spin * (fluff ? 0.3 : 1) + d.ph, T * d.spin * 0.7, d.ph + Math.sin(T * 2 + d.ph) * 0.6));
+      S.setScalar(live ? (fluff ? 0.075 : 0.42) * d.s * amp : 0);
+      M.compose(d.p, Q, S); inst.setMatrixAt(i, M);
+    });
+    inst.instanceMatrix.needsUpdate = true;
+  });
+  app.onApply((cur) => { mat.emissiveIntensity = (FALL[mode]?.kind === 'fluff' ? 0.55 : 0.3) * (1 - 0.6 * cur.night); });
   return inst;
 }

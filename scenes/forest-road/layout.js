@@ -5,7 +5,7 @@
 // 树影往西、往南落：西边那排法桐的影子正好落在自行车道上，一块块光斑
 import { THREE, C, R, rr, gauss, mulberry32, toon, mesh, tmp } from '../../engine/ctx.js';
 import { building } from '../../engine/building.js';
-import { plantPlanes, planeLeafCarpet } from '../../engine/plane.js';
+import { plantPlanes, planeLeafCarpet, planeLeafFall } from '../../engine/plane.js';
 import { plantCamphors } from '../../engine/camphor.js';
 import { rider } from '../../engine/rider.js';
 import { lanternLamp, bench, scooter, bike, person, photographer, shuttle, addLampPools } from '../../engine/props.js';
@@ -103,6 +103,11 @@ export function build(app){
     fallen.push({ x, y: y + 0.004 + lr() * 0.004, z: lrr(Z0 + 0.5, Z1 - 0.5) });
   }
   const carpet = planeLeafCarpet(app, fallen);
+  // 飘落的法桐叶（秋冬）和飞絮（春）：从两排树冠里落下，路中间上空的天缝里少一些
+  planeLeafFall(app, (d, fresh) => {
+    const side = R() < 0.5 ? -1 : 1;
+    d.p.set(side * (1.2 + Math.abs(gauss()) * 4.5), fresh ? rr(0.3, 15) : rr(9, 15), rr(Z0 + 2, Z1 - 2));
+  });
   addLampPools(carpet.material, { radius: 3.0 });
 
   /* ---------- 香樟林：西边草地上，四季常绿 ---------- */
@@ -171,13 +176,16 @@ export function build(app){
       const f = Math.max(edgeFade(w.z), 0.001);
       const y = (w.road ? 0.08 : (w.x > BIKE[0] && w.x < BIKE[1] ? GROUND_Y - 0.02 : GROUND_Y)) + Math.abs(Math.sin(T * w.speed * (w.bob > 0.02 ? 5 : 2))) * w.bob;
       w.g.position.set(w.x, y, w.z); w.g.rotation.y = w.dir > 0 ? 0 : Math.PI; w.g.scale.setScalar(f);
+      // 蹬车：车轮半径 0.34 m，齿比约 2.5，曲柄角速度 = 车速 / 0.34 / 2.5
+      if (w.g.pedal) w.g.pedal(T * w.speed / 0.85 + w.x);
     }
   });
 }
 
-// 飘落物的出生区域：秋叶从两排法桐的树冠落下；法桐不开花，春天的花瓣藏到底座下面（不显示）
+// 引擎飘落物的出生区域：引擎的飘叶是银杏叶形、花瓣是粉色，这个场景用 planeLeafFall 的法桐叶和飞絮代替，
+// 引擎的叶子和花瓣都藏到底座下面（不显示）；雪和萤火虫照常
 export const particles = {
-  leaf(d, fresh){ const s = R() < 0.5 ? -1 : 1; d.p.set(s * (3 + Math.abs(gauss()) * 3.2), fresh ? rr(0.3, 15) : rr(11, 16), rr(Z0 + 2, Z1 - 2)); d.v = rr(0.55, 1.0); },
+  leaf(d){ d.p.set(0, -6, 0); d.v = 0; },
   petal(d){ d.p.set(0, -6, 0); d.v = 0; },
   snow(d, fresh){ d.p.set(rr(X0 + 2, X1 - 1), fresh ? rr(0, 24) : rr(20, 26), rr(Z0 + 1, Z1 - 1)); d.v = rr(0.8, 1.4); },
   firefly(d){ d.home.set(R() < 0.6 ? rr(-28, -10.5) : rr(10.5, 20), rr(0.5, 2.8), rr(-40, 40)); d.p.copy(d.home); },
