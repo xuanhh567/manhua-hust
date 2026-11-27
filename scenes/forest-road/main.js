@@ -1,7 +1,7 @@
 // 场景入口：华科法桐道
 import { createApp } from '../../engine/core.js';
 import { SEASON, TOD, state } from '../../engine/season.js';
-import { build, particles, GROUND_Y } from './layout.js';
+import { build, particles, GROUND_Y, X0, X1, Z0, Z1 } from './layout.js';
 import { home, spots, roam, roamPeriod, roamFov, roamMm } from './spots.js';
 
 // 太阳按真实方位摆：场景 -z 是启明路往北（偏东 6°）。引擎的时段表里太阳在场景 -z 一侧，在这里就跑到北边去了，
@@ -22,6 +22,7 @@ if (!SEASON[se]){ state.season = 'autumn'; press('data-season', 'autumn'); }
 if (!TOD[td]){ state.tod = 'day'; press('data-tod', 'day'); }
 
 createApp({
+  bounds: { x: [X0, X1], z: [Z0, Z1] },   // 自由视角不走出底座
   title: '漫画华科 · 法桐道',
   coords: '30.5152°N 114.4268°E',
   groundY: GROUND_Y,
