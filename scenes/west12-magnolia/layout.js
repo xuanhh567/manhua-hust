@@ -1,75 +1,151 @@
-// 西十二玉兰布局：照实拍做的横断面，从西到东（-x 到 +x）依次是
-//   西十二楼（米黄色教学楼，正面朝东）→ 楼前铺装 → 草地上一排玉兰（二乔玉兰和白玉兰混种）→ 修剪绿篱和球形灌木
-//   → 停满电动车和单车的停车带 → 沥青路 → 人行道上一排大香樟（树干刷白，树冠伸到路面上）→ 草地
-// 路沿 z 方向。白天和黄昏的太阳都在 -z 一侧，站在路南头往北拍就是逆光
+// 西十二玉兰布局：楼、路、绿地照 OpenStreetMap 摆（osm.json，tools/osm_extract.py 按 scene.json 的 geo 裁出）
+// 场景原点是在地图上标定的那一点（楼南边那条路上），rot = 83.2°：场景 -z 指向东偏北 7°，顺着路往紫菘路方向；+x 朝南，-x 朝北
+// 真实布局（从北到南，即 -x 到 +x）：
+//   西十二楼（OSM 轮廓约 175 × 65 m，中间一个大天井，东西两头各有一个朝外开口的凹院，南立面正中凸出 5 m）
+//   → 楼前铺装（约 5.7 m）→ 楼前绿地（OSM，宽约 8.7 m，从楼东头到凸出部分为止，约 61 m 长；玉兰就种在这条绿地上）
+//   → 路（OSM 两块绿地之间的路面宽约 13.4 m）→ 路南大片草地（OSM）
+//   楼东头外面绿地变宽成一片小园子，再往东（场景外 20 m）是紫菘路；楼东北角的铺装上有老子像（OSM）
+// OSM 没有、按实拍和常识补的（见 README 和回报）：
+//   路的横断面：绿地边上的绿篱（1.1 m，在 OSM 绿地里）→ 电动车停车带 2.4 m → 沥青路 7.6 m → 人行道 3.4 m（一排香樟）
+//   玉兰行（11 棵，二乔和白玉兰混种，株距 5.4 m）、香樟、路灯、长椅、车、人；楼 5 层（层高 3.9 m）、正门位置、楼梯间、
+//   东段中间穿过绿地的小路和侧门、天井里的草地和树、楼西段门前的草地
+// 楼和绿地的边都比场景 z 轴斜 1.4–1.7°（标定的朝向顺着路），路和树行都按绿地东沿的斜率摆，不是直接顺着 z
 import { THREE, C, R, rr, gauss, mulberry32, toon, mesh, tmp } from '../../engine/ctx.js';
-import { hall } from '../../engine/hall.js';
+import { state, cur } from '../../engine/season.js';
+import { footprintBuilding } from '../../engine/footprint.js';
 import { plantMagnolias, petalCarpet } from '../../engine/magnolia.js';
 import { plantCamphors } from '../../engine/camphor.js';
 import { lanternLamp, bench, bike, scooter, photographer, person, shuttle, addLampPools } from '../../engine/props.js';
+import OSM from './osm.json';
 
 export const GROUND_Y = 0.12;
-export const X0 = -30, X1 = 24, Z0 = -44, Z1 = 44;          // 底座范围
-export const FRONT = -12;                                     // 西十二楼正面
-export const LAWN = [-8.5, 0];                                // 玉兰草地
-export const HEDGE = [0, 1.1];
-export const PARK = [1.1, 3.6];                               // 停车带
-export const ROAD = [3.6, 12.4];
-export const WALK = [12.4, 15.4];                             // 东侧人行道
-export const MAG_X = -4.2;                                    // 玉兰行
-export const PATH_Z = 1.6;                                    // 正门前横穿草地的小路半宽
+export const X0 = -86, X1 = 30, Z0 = -66, Z1 = 136;          // 底座范围：北到楼后 9 m，南到路南草地，东到楼东头的园子，西到楼西头
+const feat = (id) => OSM.features.find(f => f.id === id);
+export const BLDG = feat('r13699933').rings;                 // 西十二楼：外轮廓 + 天井
+const STRIP = feat('w104635022').rings[0];                   // 楼前绿地（玉兰），东头变宽成小园子
+const LAWN_S = feat('w1035574506').rings[0];                 // 路南大片草地
+const NORTH = ['w110400075', 'w1013143296'];                 // 楼北边的两块绿地（只露出一条边）
 
-// 一块铺装：x 范围、z 范围、顶面高度
-function slab(app, mat, [x0, x1], [z0, z1], top, h = 0.3){
-  const m = mesh(new THREE.BoxGeometry(x1 - x0, h, z1 - z0), mat, false, true);
-  m.position.set((x0 + x1) / 2, top - h / 2, (z0 + z1) / 2); app.world.add(m); return m;
+// 街道横断面坐标：off 从楼前绿地东沿（OSM）量起，往路那边为正。绿地东沿是 x = -3.67 + 0.0293 z
+const K = 0.0293, E0 = -3.67;
+export const sx = (off, z) => E0 + K * z + off;
+export const stripW = (z) => -12.33 + 0.0282 * z;            // 楼前绿地西沿（OSM）
+export const HEDGE = [-1.1, 0], PARK = [0, 2.4], ROAD = [2.4, 10.0], WALK = [10.0, 13.4];
+export const MAG_OFF = -4.9, CAM_OFF = 11.7, LAMP_OFF = 10.45;
+export const STRIP_Z = [-47.5, 12.8];                        // 楼前绿地（玉兰段）的 z 范围
+export const PATH_Z = -20.3;                                 // 侧门前穿过绿地的小路
+export const ENTRY = [-11.5, 41];                            // 正门（南立面凸出部分的正中）
+export const MAG_Z = Array.from({ length: 11 }, (_, i) => -44.6 + i * 5.4);
+
+// 树、灯的位置（局部随机数，spots.js 也按它摆机位）
+export const PLAN = (() => {
+  const rnd = mulberry32(1212), r = (a, b) => a + (b - a) * rnd();
+  const mags = MAG_Z.map((z0, i) => {
+    const z = z0 + r(-0.4, 0.4);
+    return { x: sx(MAG_OFF, z) + r(-0.4, 0.4), y: 0.16, z, h: r(8.4, 9.8), r: r(3.8, 4.5), kind: i % 3 === 1 ? 'white' : 'pink', seed: 900 + i * 37, lean: [0.7, 0] };
+  });
+  const cams = [];
+  for (let z = Z0 + 4; z < Z1 - 2; z += 9.7){ const zz = z + r(-0.8, 0.8); cams.push({ x: sx(CAM_OFF, zz) + r(-0.3, 0.3), y: GROUND_Y, z: zz, h: r(12, 14), r: r(4.6, 5.4), lean: [-1.4, 0] }); }
+  // 楼东头园子里和天井里的树（推测）
+  const more = [[-25, -57, 11, 4.4], [-13, -61, 10, 4.0], [-30, -52.5, 9, 3.6], [-50, 30, 9, 3.6], [-38, 30, 9.5, 3.8], [-50, 54, 9.5, 3.8], [-38, 54, 9, 3.6]]
+    .map(([x, z, h, rr0], i) => ({ x, y: 0.16, z, h, r: rr0, seed: 70 + i }));
+  const lamps = [];
+  for (let k = 0; k < 16; k++){ const z = -59 + k * 12.9; lamps.push([sx(LAMP_OFF, z), z]); }
+  return { mags, cams, more, lamps };
+})();
+
+/* ---------- 平面几何 ---------- */
+// 多边形裁到底座矩形里（Sutherland–Hodgman）
+function clipPoly(ring){
+  let pts = ring.slice();
+  if (pts.length > 1 && pts[0][0] === pts.at(-1)[0] && pts[0][1] === pts.at(-1)[1]) pts.pop();
+  for (const [ax, v, s] of [[0, X0, 1], [0, X1, -1], [1, Z0, 1], [1, Z1, -1]]){
+    const out = [];
+    for (let i = 0; i < pts.length; i++){
+      const a = pts[i], b = pts[(i + 1) % pts.length];
+      const ina = (a[ax] - v) * s >= 0, inb = (b[ax] - v) * s >= 0;
+      if (ina) out.push(a);
+      if (ina !== inb){ const t = (v - a[ax]) / (b[ax] - a[ax]); out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]); }
+    }
+    pts = out;
+    if (!pts.length) break;
+  }
+  return pts;
+}
+// 平地上的一块棱柱（铺装、草地、路面）：顶面在 top，厚 h；轮廓先裁到底座里
+function prism(app, ring, mat, top, h = 0.3, clip = true){
+  const p = clip ? clipPoly(ring) : ring;
+  if (p.length < 3) return null;
+  const g = new THREE.ExtrudeGeometry(new THREE.Shape(p.map(([x, z]) => new THREE.Vector2(x, -z))), { depth: h, bevelEnabled: false });
+  g.rotateX(-Math.PI / 2); g.translate(0, top - h, 0);
+  const m = mesh(g, mat, false, true); app.world.add(m); return m;
+}
+// 顺着街道的一条：横断面 off0–off1，z0–z1
+const band = (off0, off1, z0, z1) => [[sx(off0, z0), z0], [sx(off1, z0), z0], [sx(off1, z1), z1], [sx(off0, z1), z1]];
+// 顺着街道的长方块（绿篱）
+function streetBox(app, mat, off0, off1, z0, z1, y0, y1, cast = true){
+  const g = new THREE.BoxGeometry(off1 - off0, y1 - y0, z1 - z0);
+  g.applyMatrix4(new THREE.Matrix4().makeShear(0, 0, 0, 0, K, 0));
+  const m = mesh(g, mat, cast, true);
+  const zc = (z0 + z1) / 2; m.position.set(sx((off0 + off1) / 2, zc), (y0 + y1) / 2, zc);
+  app.world.add(m); return m;
 }
 
 export function build(app){
   const { world } = app;
   const { M, Q, P, S } = tmp;
-  const LEN = Z1 - Z0;
 
-  /* ---------- 底座、草地、铺装、路 ---------- */
-  const base = mesh(new THREE.BoxGeometry(X1 - X0 + 0.6, 3.2, LEN + 0.6), toon('#8d5d3d'), false, true);
-  base.position.set((X0 + X1) / 2, -1.85, 0); world.add(base);
-  const lawnMat = toon('#8fca68');
-  slab(app, lawnMat, [X0, X1], [Z0, Z1], 0, 0.5);
-  const magLawn = slab(app, lawnMat, LAWN, [Z0, Z1], 0.16);
+  /* ---------- 底座、铺装、路 ---------- */
+  const base = mesh(new THREE.BoxGeometry(X1 - X0 + 0.6, 3.2, Z1 - Z0 + 0.6), toon('#8d5d3d'), false, true);
+  base.position.set((X0 + X1) / 2, -1.85, (Z0 + Z1) / 2); world.add(base);
   const PAVE = C('#d9d2c4'), PAVE_SNOW = C('#eef2f5'), ASPH = C('#6a6c70'), ASPH_SNOW = C('#dfe5ea');
-  const paveMat = toon('#d9d2c4'), parkMat = toon('#c9c2b4'), roadMat = toon('#6a6c70'), curbMat = toon('#e4e0d8');
-  addLampPools(roadMat); addLampPools(parkMat); addLampPools(paveMat);
-  slab(app, paveMat, [FRONT - 0.5, LAWN[0]], [Z0, Z1], GROUND_Y);
-  slab(app, paveMat, [LAWN[0], HEDGE[0]], [-PATH_Z, PATH_Z], GROUND_Y + 0.05);      // 正门前横穿草地的小路
-  slab(app, parkMat, [HEDGE[0], PARK[1]], [Z0, Z1], GROUND_Y);
-  slab(app, roadMat, ROAD, [Z0, Z1], 0.08);
-  slab(app, paveMat, WALK, [Z0, Z1], GROUND_Y);
-  for (const x of [ROAD[0], ROAD[1]]) slab(app, curbMat, [x - 0.12, x + 0.12], [Z0, Z1], 0.17);
-  for (const x of LAWN) slab(app, curbMat, [x - 0.08, x + 0.08], [Z0, Z1], 0.22);
+  const paveMat = toon('#d9d2c4'), parkMat = toon('#c9c2b4'), roadMat = toon('#6a6c70'), curbMat = toon('#e4e0d8'), lawnMat = toon('#8fca68');
+  for (const m of [roadMat, parkMat, paveMat]) addLampPools(m);
+  // 路北、路南两块铺装，中间是沥青路（比两边低 4 cm）
+  prism(app, [[X0, Z0], [sx(ROAD[0], Z0), Z0], [sx(ROAD[0], Z1), Z1], [X0, Z1]], paveMat, GROUND_Y, 0.4);
+  prism(app, [[sx(ROAD[1], Z0), Z0], [X1, Z0], [X1, Z1], [sx(ROAD[1], Z1), Z1]], paveMat, GROUND_Y, 0.4);
+  prism(app, band(ROAD[0], ROAD[1], Z0, Z1), roadMat, 0.08, 0.36);
+  for (const o of ROAD) streetBox(app, curbMat, o - 0.12, o + 0.12, Z0, Z1, 0.02, 0.17, false);
+  // 停车带（正门前一段不停车）
+  for (const [z0, z1] of [[Z0, 30], [52, Z1]]) prism(app, band(PARK[0], PARK[1] - 0.12, z0, z1), parkMat, GROUND_Y + 0.006, 0.1);
   // 路面标线：两侧白实线、中间白虚线
   const lineMat = toon('#f2f0ea');
-  for (const x of [ROAD[0] + 0.45, ROAD[1] - 0.45]) slab(app, lineMat, [x - 0.08, x + 0.08], [Z0, Z1], 0.085, 0.01);
-  for (let z = Z0 + 1; z < Z1 - 2; z += 6) slab(app, lineMat, [7.92, 8.08], [z, z + 2.5], 0.085, 0.01);
+  for (const o of [ROAD[0] + 0.45, ROAD[1] - 0.45]) prism(app, band(o - 0.08, o + 0.08, Z0, Z1), lineMat, 0.086, 0.02);
+  const mid = (ROAD[0] + ROAD[1]) / 2;
+  for (let z = Z0 + 1; z < Z1 - 3; z += 6) prism(app, band(mid - 0.08, mid + 0.08, z, z + 2.5), lineMat, 0.086, 0.02);
 
-  /* ---------- 西十二楼 ---------- */
-  hall(app, {
-    x: FRONT - 9, z: 0, len: 76, depth: 18, floors: 5, seed: 1212,
-    towers: [{ u: -17, w: 5.2 }, { u: 17, w: 5.2 }],
-    entrance: { u: 0, w: 9.5, depth: 3.6, name: '西十二楼' },
+  /* ---------- 草地：OSM 的绿地 + 推测的几块 ---------- */
+  const lawns = [];
+  lawns.push(prism(app, STRIP, lawnMat, 0.16, 0.3));
+  lawns.push(prism(app, LAWN_S, lawnMat, 0.16, 0.3));
+  for (const id of NORTH) lawns.push(prism(app, feat(id).rings[0], lawnMat, 0.16, 0.3));
+  // 推测：楼西段门前也有一条绿地（OSM 没画），宽度和玉兰那条一样
+  lawns.push(prism(app, [[stripW(70), 70], [sx(0, 70), 70], [sx(0, Z1), Z1], [stripW(Z1), Z1]], lawnMat, 0.16, 0.3));
+  // 推测：天井里是草地
+  lawns.push(prism(app, BLDG[1], lawnMat, 0.16, 0.3));
+  // 侧门前穿过绿地的小路
+  prism(app, [[stripW(PATH_Z - 1.2) - 6.2, PATH_Z - 1.2], [sx(0.1, PATH_Z - 1.2), PATH_Z - 1.2], [sx(0.1, PATH_Z + 1.2), PATH_Z + 1.2], [stripW(PATH_Z + 1.2) - 6.2, PATH_Z + 1.2]], paveMat, 0.175, 0.2);
+
+  /* ---------- 西十二楼：OSM 真实轮廓 ---------- */
+  footprintBuilding(app, {
+    rings: BLDG, floors: 5, floorH: 3.9, seed: 1212, style: 'hall',
+    entrance: [{ at: ENTRY, w: 9.5, depth: 3.6, name: '西十二楼' }, { at: [-18.0, PATH_Z], w: 5, depth: 2.4 }],
+    stairs: [{ at: [-12.3, 24], w: 5.2, out: 1.2, extra: 1 }, { at: [-11.5, 58], w: 5.2, out: 1.2, extra: 1 }],
   });
 
   /* ---------- 绿篱和球形灌木 ---------- */
   const hedgeMat = toon('#62a84b'), ballMat = toon('#4f8f3f');
   const GOLD = C('#c9b43c');
-  for (const [z0, z1] of [[Z0 + 0.5, -PATH_Z - 0.3], [PATH_Z + 0.3, Z1 - 0.5]]){
-    const h = mesh(new THREE.BoxGeometry(HEDGE[1] - HEDGE[0], 0.85, z1 - z0), hedgeMat);
-    h.position.set((HEDGE[0] + HEDGE[1]) / 2, GROUND_Y + 0.425, (z0 + z1) / 2); world.add(h);
+  for (const [z0, z1] of [[STRIP_Z[0], PATH_Z - 1.6], [PATH_Z + 1.6, STRIP_Z[1]], [70.5, Z1 - 0.3]]) streetBox(app, hedgeMat, HEDGE[0], HEDGE[1], z0, z1, 0.16, 0.16 + 0.85);
+  const balls = [], brnd = mulberry32(31), br = (a, b) => a + (b - a) * brnd();
+  for (const [z0, z1] of [[STRIP_Z[0] + 1, STRIP_Z[1]], [71, Z1 - 1]]){
+    for (let z = z0; z < z1; z += br(6.0, 8.0)){
+      if (Math.abs(z - PATH_Z) < 2.6) continue;
+      balls.push([sx(-1.9, z) + br(-0.1, 0.1), z, br(0.6, 0.8)]);
+    }
   }
-  const balls = [];
-  for (let z = Z0 + 2; z < Z1 - 1; z += rr(6.0, 8.0)){
-    if (Math.abs(z) < PATH_Z + 1) continue;
-    balls.push([-0.8 + rr(-0.1, 0.1), z, rr(0.6, 0.8)]);
-  }
+  // 推测：西段草地上一排桂花似的大灌木球
+  for (let z = 74; z < Z1 - 2; z += br(8, 10)) balls.push([sx(-5.2, z), z, br(1.3, 1.6)]);
   const ballI = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 2), ballMat, balls.length);
   balls.forEach(([x, z, r], i) => { M.compose(P.set(x, 0.16 + r * 0.8, z), Q.identity(), S.set(r, r * 0.92, r)); ballI.setMatrixAt(i, M); });
   ballI.castShadow = true; ballI.receiveShadow = true; world.add(ballI);
@@ -83,14 +159,8 @@ export function build(app){
     roadMat.color.copy(ASPH).lerp(ASPH_SNOW, cur.snow * 0.55);
   });
 
-  /* ---------- 玉兰：一排 12 棵，正门小路两边各一棵小的白玉兰 ---------- */
-  const mags = [];
-  const MZ = [-36.5, -30.8, -25.2, -19.6, -14, -8.4, 8.4, 14, 19.6, 25.2, 30.8, 36.5];
-  MZ.forEach((z, i) => mags.push({
-    x: MAG_X + rr(-0.5, 0.5), y: 0.16, z: z + rr(-0.5, 0.5), h: rr(8.4, 9.8), r: rr(3.8, 4.5),
-    kind: i % 3 === 1 ? 'white' : 'pink', seed: 900 + i * 37, lean: [0.7, 0],
-  }));
-  for (const s of [-1, 1]) mags.push({ x: -6.4, y: 0.16, z: s * 4.4, h: 7.2, r: 3.0, kind: 'white', seed: 1300 + s * 11, lean: [0.4, s * 0.5] });
+  /* ---------- 玉兰：楼前绿地上一排 11 棵 ---------- */
+  const mags = PLAN.mags;
   plantMagnolias(app, mags);
 
   // 树下落花（局部随机数，不影响别的布局）
@@ -98,77 +168,122 @@ export function build(app){
   const fallen = [];
   for (const t of mags){
     for (let k = 0; k < 150; k++){
-      const x = t.x + 0.5 + pg() * t.r * 0.55, z = t.z + pg() * t.r * 0.6;
-      if (x < LAWN[0] + 0.2 || x > LAWN[1] - 0.2) continue;
+      const z = t.z + pg() * t.r * 0.6, x = t.x + 0.5 + pg() * t.r * 0.55;
+      if (x < stripW(z) + 0.2 || x > sx(HEDGE[0], z) - 0.1 || Math.abs(z - PATH_Z) < 1.3) continue;
       fallen.push({ x, y: 0.165 + pr() * 0.004, z, kind: t.kind });
     }
     // 少数落在绿篱外的停车带上
-    for (let k = 0; k < 14; k++) fallen.push({ x: prr(HEDGE[1] + 0.1, PARK[1] - 0.1), y: GROUND_Y + 0.004, z: t.z + pg() * 2.5, kind: t.kind });
+    for (let k = 0; k < 14; k++){ const z = t.z + pg() * 2.5; fallen.push({ x: sx(prr(PARK[0] + 0.1, PARK[1] - 0.2), z), y: GROUND_Y + 0.01, z, kind: t.kind }); }
   }
   petalCarpet(app, fallen);
 
-  /* ---------- 香樟：东侧人行道一排，树冠伸到路面上 ---------- */
-  const cams = [];
-  for (let z = -38; z <= 38; z += 9.5) cams.push({ x: 14 + rr(-0.3, 0.3), y: GROUND_Y, z: z + rr(-0.8, 0.8), h: rr(12, 14), r: rr(4.6, 5.4), lean: [-1.4, 0] });
-  plantCamphors(app, cams);
+  /* ---------- 香樟：路南人行道一排，树冠伸到路面上；楼东园子和天井里几棵（推测） ---------- */
+  plantCamphors(app, [...PLAN.cams, ...PLAN.more]);
 
   /* ---------- 路灯、长椅 ---------- */
-  for (const z of [-33, -21, -9, 3, 15, 27, 39]) lanternLamp(app, WALK[0] + 0.5, z, { lightOffset: [-1.2, 0] });
-  for (const z of [-20, 20]) bench(app, LAWN[0] - 0.9, z, Math.PI);
+  for (const [x, z] of PLAN.lamps) lanternLamp(app, x, z, { lightOffset: [-1.2, 0] });
+  for (const z of [-38, -3]) bench(app, stripW(z) - 0.9, z, Math.PI);
+
+  /* ---------- 老子像（OSM 有位置）：石基座上一尊长袍立像，造型是示意 ---------- */
+  {
+    const [lx, lz] = feat('n13360719876').point;
+    const stone = toon('#b9b2a6'), bronze = toon('#6f6a5f');
+    const g = new THREE.Group(); g.position.set(lx, GROUND_Y, lz); g.rotation.y = Math.PI / 2;   // 面朝 +x（南）
+    const add = (geo, mat, y) => { const m = mesh(geo, mat); m.position.y = y; g.add(m); return m; };
+    add(new THREE.BoxGeometry(3.2, 0.3, 3.2), stone, 0.15);
+    add(new THREE.BoxGeometry(1.7, 1.5, 1.7), stone, 1.05);
+    add(new THREE.CylinderGeometry(0.42, 0.75, 2.1, 10), bronze, 2.85);
+    add(new THREE.SphereGeometry(0.3, 12, 10), bronze, 4.1);
+    add(new THREE.CylinderGeometry(0.12, 0.3, 0.5, 8), bronze, 3.75).scale.set(1, 1, 0.8);
+    world.add(g);
+  }
 
   /* ---------- 停车带：一排排电动车和单车，车头朝路 ---------- */
   const scooterCols = ['#ece9e2', '#2b2b2b', '#9cc3d9', '#ece9e2', '#e8a3b5', '#8a8f96', '#d94f45', '#ece9e2', '#3a3f4a'];
   let k = 0;
   for (let z = Z0 + 1.2; z < Z1 - 1; z += rr(0.68, 0.85)){
-    if (Math.abs(z) < PATH_Z + 0.6) { z = PATH_Z + 0.6; continue; }
-    if (R() < 0.16){ z += rr(0.6, 2.0); continue; }
+    if (z > 29 && z < 53) { z = 53; continue; }                            // 正门前不停车
+    if (Math.abs(z - PATH_Z) < 2.0) { z = PATH_Z + 2.0; continue; }
+    const busy = z > STRIP_Z[0] - 6 && z < STRIP_Z[1] + 3;                  // 玉兰那段停得满，别处稀一点
+    if (R() < (busy ? 0.16 : 0.62)){ z += rr(0.6, 2.0); continue; }
     const v = R() < 0.24 ? bike(['#2f2f2f', '#f2c230', '#3f7cc8', '#f2c230'][k % 4], true) : scooter(scooterCols[k % scooterCols.length]);
-    v.position.set(rr(2.15, 2.5), GROUND_Y, z);
+    v.position.set(sx(rr(1.05, 1.4), z), GROUND_Y, z);
     v.rotation.y = Math.PI / 2 + rr(-0.22, 0.22);
     world.add(v); k++;
   }
 
   /* ---------- 人：树下拍花的、在花下站着的、路上走的、骑车的 ---------- */
-  photographer(app, '#2c2c30', '#3b3f4a', -1.7, 10.6, -2.2, 'stand');
-  photographer(app, '#e9e2d4', '#2f3340', -1.4, -12.4, -1.9, 'crouch');
-  photographer(app, '#3a3f4a', '#25262b', -1.9, -22.0, -2.5, 'stand');
-  photographer(app, '#c6d7e8', '#2b2b30', -2.3, 22.6, -0.9, 'stand');
-  const posers = [['#f3c9d4', '#e9e4da', -3.2, 12.2, 1.2], ['#ffffff', '#3b4a6b', -3.0, -20.2, 1.4], ['#d9b8a0', '#2e2e33', -2.8, 24.4, 2.2], ['#e9e4da', '#5a4a3a', -3.4, -31.0, 1.5]];
-  for (const [c, p, x, z, r] of posers){ const g = person(app, c, p); g.position.set(x, 0.16, z); g.rotation.y = r; }
+  const at = (off, z) => [sx(off, z), z];
+  for (const [c, p, off, z, r, pose] of [['#2c2c30', '#3b3f4a', -2.2, 6.8, -2.2, 'stand'], ['#e9e2d4', '#2f3340', -1.9, -15.6, -1.9, 'crouch'],
+    ['#3a3f4a', '#25262b', -2.4, -25.2, -2.5, 'stand'], ['#c6d7e8', '#2b2b30', -2.8, 1.0, -0.9, 'stand']]){
+    const [x, zz] = at(off, z); photographer(app, c, p, x, zz, r, pose);
+  }
+  for (const [c, p, off, z, r] of [['#f3c9d4', '#e9e4da', -5.7, 8.4, 1.2], ['#ffffff', '#3b4a6b', -5.5, -23.6, 1.4], ['#d9b8a0', '#2e2e33', -5.3, 3.0, 2.2], ['#e9e4da', '#5a4a3a', -5.9, -34.6, 1.5]]){
+    const g = person(app, c, p); const [x, zz] = at(off, z); g.position.set(x, 0.16, zz); g.rotation.y = r;
+  }
   const walkers = [
-    { g: person(app, '#2b2b30', '#2b2b2b'), bike: bike('#2f2f2f', true), x: 5.4, z: 10, dir: -1, speed: 0.6, ph: 0 },
-    { g: person(app, '#c9b79a', '#3b4a6b'), x: 4.5, z: -6, dir: 1, speed: 0.9, ph: 1.3 },
-    { g: person(app, '#4b5563', '#2e2e33'), x: 13.4, z: 22, dir: -1, speed: 0.85, ph: 2.1 },
-    { g: person(app, '#f2d4dc', '#5a4a3a'), x: 4.9, z: -24, dir: 1, speed: 0.75, ph: 0.7 },
-    { g: person(app, '#2f5d8c', '#2f3542'), bike: bike('#f2c230', true), x: 11.0, z: 30, dir: 1, speed: 0.7, ph: 2.9 },
-    { g: person(app, '#e9e4da', '#2b2b30'), x: -10.0, z: 6, dir: -1, speed: 0.8, ph: 1.9 },
+    { g: person(app, '#2b2b30', '#2b2b2b'), bike: bike('#2f2f2f', true), off: 3.4, z: 10, dir: -1, speed: 0.6, ph: 0 },
+    { g: person(app, '#c9b79a', '#3b4a6b'), off: 2.9, z: -6, dir: 1, speed: 0.9, ph: 1.3 },
+    { g: person(app, '#4b5563', '#2e2e33'), off: 11.0, z: 22, dir: -1, speed: 0.85, ph: 2.1 },
+    { g: person(app, '#f2d4dc', '#5a4a3a'), off: 3.2, z: -24, dir: 1, speed: 0.75, ph: 0.7 },
+    { g: person(app, '#2f5d8c', '#2f3542'), bike: bike('#f2c230', true), off: 8.9, z: 30, dir: 1, speed: 0.7, ph: 2.9 },
+    { g: person(app, '#e9e4da', '#2b2b30'), off: -11.4, z: 6, dir: -1, speed: 0.8, ph: 1.9, x0: true },
+    { g: person(app, '#7a5c48', '#2e2e33'), off: 12.4, z: 80, dir: 1, speed: 0.8, ph: 0.4 },
   ];
   for (const w of walkers) if (w.bike) world.add(w.bike);
   const car = shuttle(app);
-  car.position.set(10.2, 0.08, 0);   // 往北（-z）开，走东侧车道
   let carZ = 20;
   const ZMIN = Z0 + 3, ZMAX = Z1 - 1, ZSPAN = ZMAX - ZMIN;
   const wrapZ = (z) => ((z - ZMIN) % ZSPAN + ZSPAN) % ZSPAN + ZMIN;
   const edgeFade = (z) => THREE.MathUtils.clamp(Math.min(z - ZMIN, ZMAX - z) / 2.5, 0, 1);
+  const carYaw = Math.PI + Math.atan(K);
   app.onUpdate((dt, T) => {
-    carZ = wrapZ(carZ - dt * 2.2);
-    car.position.z = carZ; car.rotation.y = Math.PI; car.scale.setScalar(Math.max(edgeFade(carZ), 0.001));
+    carZ = wrapZ(carZ - dt * 2.2);   // 往东（-z）开，走南侧车道
+    car.position.set(sx(8.2, carZ), 0.08, carZ); car.rotation.y = carYaw; car.scale.setScalar(Math.max(edgeFade(carZ), 0.001));
     for (const w of walkers){
       w.z = wrapZ(w.z + w.dir * w.speed * dt);
       const f = Math.max(edgeFade(w.z), 0.001);
       const bob = Math.abs(Math.sin(T * w.speed * 5 + w.ph)) * 0.06;
-      const y = w.x > ROAD[0] && w.x < ROAD[1] ? 0.08 : GROUND_Y;
-      w.g.position.set(w.x, y + bob, w.z); w.g.rotation.y = w.dir > 0 ? 0 : Math.PI; w.g.scale.setScalar(f);
+      const x = w.x0 ? stripW(w.z) - 2.6 : sx(w.off, w.z);   // x0：楼前铺装上走的
+      const y = !w.x0 && w.off > ROAD[0] && w.off < ROAD[1] ? 0.08 : GROUND_Y;
+      const yaw = (w.dir > 0 ? 0 : Math.PI) + Math.atan(K);
+      w.g.position.set(x, y + bob, w.z); w.g.rotation.y = yaw; w.g.scale.setScalar(f);
       // 推着单车走
-      if (w.bike){ w.bike.position.set(w.x + 0.55, y, w.z + w.dir * 0.35); w.bike.rotation.y = w.dir > 0 ? 0 : Math.PI; w.bike.scale.setScalar(f); }
+      if (w.bike){ w.bike.position.set(x + 0.55, y, w.z + w.dir * 0.35); w.bike.rotation.y = yaw; w.bike.scale.setScalar(f); }
+    }
+  });
+
+  /* ---------- 阴影相机 ----------
+   * 引擎的阴影相机罩住原点周围 ±58 m，这个场景有 116 × 202 m（整栋楼都在里面）。全景时把阴影相机挪到场景中心、放大到罩住整个底座；
+   * 机位、漫游和自由视角时跟着镜头前方 30 m 的地面点（按 20 m 取整，换格子时才挪，免得阴影边一直抖），范围 ±62 m。
+   * 带 shadow 的机位（树下仰拍）照引擎原来的做法收紧，这里不管 */
+  const CX = (X0 + X1) / 2, CZ = (Z0 + Z1) / 2, R_ALL = 116, R_NEAR = 62;
+  const fwd = new THREE.Vector3();
+  app.onUpdate(() => {
+    if (state.mode === 'spot' && state.spot?.shadow) return;
+    const sun = app.sun, cam = sun.shadow.camera;
+    let cx = CX, cz = CZ, want = R_ALL;
+    if (state.mode !== 'orbit' && state.mode !== 'fly-home'){
+      app.camera.getWorldDirection(fwd); fwd.y = 0;
+      if (fwd.lengthSq() > 1e-6) fwd.normalize();
+      cx = Math.round((app.camera.position.x + fwd.x * 30) / 20) * 20;
+      cz = Math.round((app.camera.position.z + fwd.z * 30) / 20) * 20;
+      want = R_NEAR;
+    }
+    sun.target.position.set(cx, 0, cz);
+    sun.position.copy(sun.target.position).addScaledVector(cur.dir, 150);
+    if (cam.right !== want || cam.far !== 330){
+      Object.assign(cam, { left: -want, right: want, top: want, bottom: -want, far: 330 });
+      cam.updateProjectionMatrix();
     }
   });
 }
 
 // 飘落物的出生区域：花瓣从玉兰树冠飘下，叶子从香樟和玉兰落下
+const magZ = () => rr(STRIP_Z[0], STRIP_Z[1]);
 export const particles = {
-  petal(d, fresh){ d.p.set(MAG_X + 0.6 + gauss() * 2.2, fresh ? rr(0.3, 9) : rr(7, 9.5), rr(-38, 38)); d.v = rr(0.3, 0.6); },
-  leaf(d, fresh){ const s = R() < 0.5; d.p.set(s ? MAG_X + gauss() * 2.4 : 12.5 + gauss() * 2.5, fresh ? rr(0.3, 11) : rr(8, 12), rr(-38, 38)); d.v = rr(0.55, 1.0); },
-  snow(d, fresh){ d.p.set(rr(X0 + 2, X1 - 1), fresh ? rr(0, 24) : rr(20, 26), rr(Z0 + 1, Z1 - 1)); d.v = rr(0.8, 1.4); },
-  firefly(d){ d.home.set(R() < 0.6 ? rr(LAWN[0] + 0.5, LAWN[1] - 0.5) : rr(15.5, 23), rr(0.5, 2.8), rr(-40, 40)); d.p.copy(d.home); },
+  petal(d, fresh){ const z = magZ(); d.p.set(sx(MAG_OFF + 0.6, z) + gauss() * 2.2, fresh ? rr(0.3, 9) : rr(7, 9.5), z); d.v = rr(0.3, 0.6); },
+  leaf(d, fresh){ const s = R() < 0.5, z = s ? magZ() : rr(-60, 60); d.p.set(s ? sx(MAG_OFF, z) + gauss() * 2.4 : sx(CAM_OFF - 1.2, z) + gauss() * 2.5, fresh ? rr(0.3, 11) : rr(8, 12), z); d.v = rr(0.55, 1.0); },
+  snow(d, fresh){ d.p.set(rr(X0 + 2, X1 - 1), fresh ? rr(0, 30) : rr(26, 32), rr(Z0 + 1, Z1 - 1)); d.v = rr(0.8, 1.4); },
+  firefly(d){ const z = rr(-60, 60), s = R() < 0.6; d.home.set(s ? rr(stripW(z) + 0.5, sx(-1.6, z)) : sx(rr(14, 26), z), rr(0.5, 2.8), z); d.p.copy(d.home); },
 };
