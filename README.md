@@ -56,6 +56,7 @@ scenes/<场景 id>/
   spots.js           全景视角、机位、漫游路线
   main.js            入口
   stills/            没有 WebGL 时显示的静态图
+  photos/            机位实拍照片（<机位编号>.jpg，构建时内嵌；版权归作者）
 docs/                构建产物（GitHub Pages 从这里发布）
 ```
 
@@ -83,3 +84,5 @@ node build.mjs ginkgo-alley   # 只构建一个场景
 ## 许可
 
 代码以 MIT 许可发布。three.js 同样是 MIT 许可。
+
+`scenes/*/photos/` 里的实拍照片是作者本人拍摄的作品，版权归作者所有，保留所有权利，不适用 MIT 许可；未经许可请勿转载或另作他用。

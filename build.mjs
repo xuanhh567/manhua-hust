@@ -19,9 +19,13 @@ for (const id of ids){
   const stills = {};
   const sd = `scenes/${id}/stills`;
   if (existsSync(sd)) for (const f of readdirSync(sd)) if (f.endsWith('.jpg')) stills[f.slice(0, -4)] = 'data:image/jpeg;base64,' + readFileSync(`${sd}/${f}`).toString('base64');
+  // 机位实拍照片（scenes/<id>/photos/<机位编号>.jpg）
+  const photos = {};
+  const pd = `scenes/${id}/photos`;
+  if (existsSync(pd)) for (const f of readdirSync(pd)) if (f.endsWith('.jpg')) photos[f.slice(0, -4)] = 'data:image/jpeg;base64,' + readFileSync(`${pd}/${f}`).toString('base64');
   const html = template
     .replaceAll('{{TITLE}}', meta.title).replaceAll('{{H1}}', meta.h1).replaceAll('{{SUB}}', meta.sub).replaceAll('{{COORDS}}', meta.coords)
-    .replace('<script>/*__BUNDLE__*/</script>', () => `<script>window.__STILLS__=${JSON.stringify(stills)};</script>\n<script>${js}</script>`);
+    .replace('<script>/*__BUNDLE__*/</script>', () => `<script>window.__STILLS__=${JSON.stringify(stills)};window.__PHOTOS__=${JSON.stringify(photos)};</script>\n<script>${js}</script>`);
   writeFileSync(`docs/${id}.html`, html);
   const head = html.slice(html.indexOf('<title>'), html.indexOf('</head>'));
   const body = html.slice(html.indexOf('<body>') + 6, html.lastIndexOf('</body>'));

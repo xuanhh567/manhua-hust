@@ -92,14 +92,27 @@ export function createUI(app, nav, def){
   });
   phone.addEventListener?.('change', () => setOpen(card.classList.contains('open')));
 
+  // 实拍全屏对照：点照片铺满屏幕，再点一下、按 Esc 或点关闭回到漫画画面
+  const lb = $('lightbox');
+  function openPhoto(src, note){
+    $('lbImg').src = src; $('lbImg').alt = note; $('lbNote').textContent = note;
+    lb.hidden = false; $('lbClose').focus();
+  }
+  function closePhoto(){ if (!lb.hidden){ lb.hidden = true; $('cSlot').querySelector('.photo-btn')?.focus(); } }
+  lb.addEventListener('click', closePhoto);
+  addEventListener('keydown', (e) => { if (e.key === 'Escape' && !lb.hidden){ e.stopImmediatePropagation(); closePhoto(); } }, true);
+
   function renderCard(s){
     $('cNum').textContent = s.id;
     $('cName').textContent = s.name;
     $('cTips').innerHTML = s.tips.map(t => `<li>${esc(t)}</li>`).join('');
     const slot = $('cSlot');
-    if (s.photo){
+    const photo = s.photo || window.__PHOTOS__?.[s.id];
+    if (photo){
       slot.classList.add('has-photo');
-      slot.innerHTML = `<img src="${esc(s.photo)}" alt="${esc(s.id)} 机位的实拍照片" loading="lazy">`;
+      const note = s.photoNote || `${s.id} 机位的实拍`;
+      slot.innerHTML = `<button type="button" class="photo-btn" aria-label="全屏看实拍：${esc(note)}"><img src="${esc(photo)}" alt="${esc(note)}"></button><span class="photo-note">${esc(note)} · 点开对照</span>`;
+      slot.querySelector('.photo-btn').addEventListener('click', () => openPhoto(photo, note));
     } else {
       slot.classList.remove('has-photo');
       slot.textContent = `实拍对照：待放 ${s.id} 机位照片`;
