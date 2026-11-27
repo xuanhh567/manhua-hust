@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>{{TITLE}}</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;700&family=JetBrains+Mono:wght@500&display=swap">
+<!-- 只异步加载标题用的手写体：国内常连不上 Google Fonts，media="print" 让它不阻塞首屏，加载完再切回 all；连不上就一直用系统字体。
+     加载完派发 window 的 fontcssload 事件（并置 window.__fontCss），画在 canvas 上的字（石碑）可以据此重绘 -->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&display=swap" media="print" onload="this.media='all';window.__fontCss=true;dispatchEvent(new Event('fontcssload'))">
 <style>
 /* 一屏三渲二场景：画布铺满，漫画纸片质感的控件浮在上面。单一画风，不分深浅主题 */
 :root{
@@ -16,16 +16,16 @@
   --gold-soft:#fde7b0;
   --muted:#6f5f52;
   --ground:#cfe3ee;
-  --font-display:"ZCOOL KuaiLe","Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;
-  --font-body:"Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
-  --font-data:"JetBrains Mono",ui-monospace,"SFMono-Regular",Menlo,monospace;
+  --font-display:"ZCOOL KuaiLe","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+  --font-body:"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif;
+  --font-data:ui-monospace,"SFMono-Regular",Menlo,Consolas,"Liberation Mono",monospace;
   color-scheme: light;
 }
 [hidden]{display:none!important}
 html,body{height:100%}
 body{margin:0;background:var(--ground);color:var(--ink);font-family:var(--font-body);overflow:hidden;-webkit-font-smoothing:antialiased}
 #stage{position:fixed;inset:0}
-#stage canvas{display:block;width:100%;height:100%;touch-action:none;outline:none}
+#stage canvas{display:block;width:100%;height:100%;touch-action:none;outline:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 
 .panel{background:var(--paper);border:2px solid var(--ink);border-radius:10px;box-shadow:3px 3px 0 var(--ink)}
 
@@ -33,9 +33,9 @@ body{margin:0;background:var(--ground);color:var(--ink);font-family:var(--font-b
 .title h1{margin:0;font-family:var(--font-display);font-weight:400;font-size:30px;line-height:1.05;letter-spacing:.06em}
 .title p{margin:3px 0 0;font-size:13px;color:var(--muted);letter-spacing:.04em}
 
-.readout{position:fixed;top:calc(env(safe-area-inset-top,0px) + 16px);right:calc(env(safe-area-inset-right,0px) + 16px);padding:6px 10px;font-family:var(--font-data);font-size:12px;letter-spacing:.02em;font-variant-numeric:tabular-nums;color:var(--ink);background:rgba(251,245,230,.82);border:1.5px solid var(--ink);border-radius:6px;pointer-events:none;white-space:nowrap}
+.readout{position:fixed;top:calc(env(safe-area-inset-top,0px) + 16px);right:calc(env(safe-area-inset-right,0px) + 16px);padding:6px 10px;font-family:var(--font-data);font-size:12px;letter-spacing:.02em;font-variant-numeric:tabular-nums;color:var(--ink);background:var(--paper);border:2px solid var(--ink);border-radius:8px;box-shadow:2px 2px 0 var(--ink);pointer-events:none;white-space:nowrap}
 
-.dock{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 16px);transform:translateX(-50%);display:flex;flex-wrap:wrap;justify-content:center;gap:10px;width:max-content;max-width:calc(100% - 32px)}
+.dock{position:fixed;z-index:2;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 16px);transform:translateX(-50%);display:flex;flex-wrap:wrap;justify-content:center;gap:10px;width:max-content;max-width:calc(100% - 32px)}
 .seg{display:flex;overflow:hidden;padding:0}
 .seg button,.solo{font:inherit;font-size:15px;font-weight:700;color:var(--ink);background:transparent;border:0;padding:8px 13px;cursor:pointer;line-height:1.1}
 .seg button+button{border-left:2px solid var(--ink)}
@@ -47,30 +47,50 @@ button:focus-visible{outline:3px solid #3b7bd6;outline-offset:2px}
 
 .hint{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 70px);margin:0;font-size:12px;color:var(--ink);background:rgba(251,245,230,.75);padding:3px 10px;border-radius:999px;pointer-events:none;white-space:nowrap}
 
-#pins{position:fixed;inset:0;pointer-events:none}
+/* 机位按钮：圆心对准机位上方的点，竖线指到地面（--stem 由 ui.js 每帧算） */
+#pins{position:fixed;inset:0;z-index:1;pointer-events:none}
 .pin{position:absolute;left:0;top:0;pointer-events:auto;display:flex;align-items:center;gap:6px;padding:3px 9px 3px 4px;font:inherit;font-size:13px;font-weight:700;color:var(--ink);background:var(--paper);border:2px solid var(--ink);border-radius:999px;box-shadow:2px 2px 0 var(--ink);cursor:pointer;white-space:nowrap;will-change:transform}
 .pin b{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--gold);border:2px solid var(--ink);font-family:var(--font-data);font-size:11px}
 .pin:hover{background:var(--gold-soft)}
+.pin::after{content:'';position:absolute;left:17px;top:100%;width:2px;height:var(--stem,0px);background:var(--ink);box-shadow:1px 0 0 rgba(251,245,230,.7);pointer-events:none}
 
-.card{position:fixed;top:calc(env(safe-area-inset-top,0px) + 92px);right:calc(env(safe-area-inset-right,0px) + 16px);width:290px;max-width:calc(100% - 32px);padding:14px 16px 16px;display:flex;flex-direction:column;gap:10px}
-.card-head{display:flex;align-items:center;gap:10px}
+.card{position:fixed;z-index:3;top:calc(env(safe-area-inset-top,0px) + 92px);right:calc(env(safe-area-inset-right,0px) + 16px);width:290px;max-width:calc(100% - 32px);padding:14px 16px 16px;display:flex;flex-direction:column;gap:10px}
+.card-head{display:flex;align-items:center;gap:10px;min-width:0}
+.card-head .fold{display:none}
 .card-head .num{display:inline-grid;place-items:center;width:34px;height:34px;border-radius:50%;background:var(--gold);border:2px solid var(--ink);font-family:var(--font-data);font-size:13px;flex:none}
 .card h2{margin:0;font-family:var(--font-display);font-weight:400;font-size:21px;letter-spacing:.04em;text-wrap:balance}
 .card ul{margin:0;padding-left:18px;font-size:14px;line-height:1.6}
-.slot{border:2px dashed var(--muted);border-radius:8px;padding:16px 10px;text-align:center;font-size:13px;color:var(--muted);background:repeating-linear-gradient(45deg,transparent 0 8px,rgba(111,95,82,.06) 8px 16px)}
+.slot{border:2px dashed var(--muted);border-radius:8px;padding:9px 10px;text-align:center;font-size:13px;line-height:1.45;text-wrap:pretty;color:var(--muted);background:repeating-linear-gradient(45deg,transparent 0 8px,rgba(111,95,82,.06) 8px 16px)}
+.slot.has-photo{padding:0;border-style:solid;border-color:var(--ink);background:none;overflow:hidden}
+.slot img{display:block;width:100%;height:auto}
 .card .solo{align-self:flex-start;font-size:14px;padding:7px 12px}
 
 #still{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+/* 纯净模式（录屏用）：H 键或长按画面切换，只留画面和短暂的提示 */
 .clean .title,.clean .readout,.clean .dock,.clean .hint,.clean #pins,.clean .card{display:none!important}
+.toast{position:fixed;z-index:4;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 70px);margin:0;font-size:13px;font-weight:700;color:var(--ink);background:var(--paper);border:2px solid var(--ink);border-radius:999px;box-shadow:2px 2px 0 var(--ink);padding:5px 14px;pointer-events:none;white-space:nowrap}
 .msg{position:fixed;inset:0;display:grid;place-items:center;font-family:var(--font-display);font-size:22px;color:var(--ink);pointer-events:none;padding-inline:16px;text-align:center}
 
 @media (max-width:640px){
   .title h1{font-size:24px}
-  .readout{top:auto;right:auto;left:calc(env(safe-area-inset-left,0px) + 16px);bottom:calc(env(safe-area-inset-bottom,0px) + 122px);font-size:11px}
+  .readout{top:auto;right:auto;left:calc(env(safe-area-inset-left,0px) + 16px);bottom:calc(env(safe-area-inset-bottom,0px) + 74px);font-size:11px}
+  .in-spot .readout{display:none}
   .hint{display:none}
   .hint.show{display:block;white-space:normal;text-align:center;width:calc(100% - 32px);bottom:calc(env(safe-area-inset-bottom,0px) + 70px)}
-  .card{top:auto;bottom:calc(env(safe-area-inset-bottom,0px) + 118px);left:calc(env(safe-area-inset-left,0px) + 16px);right:calc(env(safe-area-inset-right,0px) + 16px);width:auto;max-width:none}
-  .seg button,.solo{font-size:14px;padding:7px 11px}
+  /* 手机上卡片放顶部，默认折成一行（编号、机位名、回到全景），点卡片头展开贴士 */
+  .card{top:calc(env(safe-area-inset-top,0px) + 78px);bottom:auto;left:calc(env(safe-area-inset-left,0px) + 16px);right:calc(env(safe-area-inset-right,0px) + 16px);width:auto;max-width:none;padding:10px 12px;gap:8px}
+  .card h2{font-size:18px}
+  .card-head{cursor:pointer;flex:1}
+  .card-head .fold{display:block;flex:none;width:0;height:0;margin-left:2px;border-left:6px solid transparent;border-right:6px solid transparent;border-top:8px solid var(--ink);transition:transform .2s}
+  .card.open .card-head .fold{transform:rotate(180deg)}
+  .card:not(.open) ul,.card:not(.open) .slot{display:none}
+  .card:not(.open){flex-direction:row;align-items:center;justify-content:space-between}
+  .card:not(.open) .solo{align-self:center;flex:none}
+  .dock{gap:6px;flex-wrap:nowrap}
+  .seg button,.solo{font-size:13px;padding:7px 8px}
+  .pin{padding:3px 4px}
+  .pin span{display:none}
+  .toast{white-space:normal;text-align:center;max-width:calc(100% - 32px);width:max-content}
 }
 </style>
 </head>
@@ -88,13 +108,14 @@ button:focus-visible{outline:3px solid #3b7bd6;outline-offset:2px}
 <div id="pins"></div>
 
 <aside class="card panel" id="card" hidden>
-  <div class="card-head"><span class="num" id="cNum">01</span><h2 id="cName">机位</h2></div>
+  <div class="card-head" id="cHead"><span class="num" id="cNum">01</span><h2 id="cName">机位</h2><span class="fold" aria-hidden="true"></span></div>
   <ul id="cTips"></ul>
   <div class="slot" id="cSlot">实拍位：放你在这个机位拍的照片</div>
   <button class="solo" id="back" type="button">回到全景</button>
 </aside>
 
-<p class="hint" id="hint">拖动旋转 · 滚轮或双指缩放 · 点数字进入机位</p>
+<p class="hint" id="hint">拖动旋转 · 滚轮或双指缩放 · 点数字进入机位 · H 键隐藏界面</p>
+<p class="toast" id="toast" role="status" aria-live="polite" hidden></p>
 
 <nav class="dock" aria-label="场景控制">
   <div class="seg panel" role="group" aria-label="季节">

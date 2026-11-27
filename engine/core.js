@@ -1,5 +1,5 @@
 // 引擎入口：把渲染器、天空、光照、四季、场景、飘落物、镜头、界面和描边串起来
-import { THREE, reduceMotion } from './ctx.js';
+import { THREE, reduceMotion, setRamp } from './ctx.js';
 import { stepSeason, state, cur, flags } from './season.js';
 import { createSky } from './sky.js';
 import { createPost } from './post.js';
@@ -7,7 +7,10 @@ import { createParticles } from './particles.js';
 import { createNav } from './nav.js';
 import { createUI, showStills } from './ui.js';
 
-// def: { title, coords, groundY, home, spots, roam, roamPeriod, roamFov, particles, build(app) }
+// def: { title, coords, groundY, home, spots, roam, roamPeriod, roamFov, particles, build(app), fog? }
+//   fog：可选 { orbit: [near, far], close: [near, far] }，全景和机位/漫游时的雾距离（米），缺省 [110, 300] 和 [30, 190]
+//   spots[i].shadow：可选 { at: [x, y, z], r, far, dist }，到位后把阴影相机收紧到 at 周围 ±r 米（近景阴影更细），
+//     太阳放在 at 沿太阳方向 dist 米处，far 是阴影相机远平面。只给静止、纵深小的机位用（比如树下仰拍）
 export function createApp(def){
   const msg = document.getElementById('msg');
   let renderer;
@@ -47,7 +50,7 @@ export function createApp(def){
     onFrame(f){ hooks.frame.push(f); },     // f(camera)：镜头更新之后、渲染之前
   };
 
-  const sky = createSky(scene);
+  const sky = createSky(scene, { dpr: DPR });
   def.build(app);
   const particles = createParticles(app, def.particles);
   const post = createPost(renderer, DPR);
@@ -60,15 +63,46 @@ export function createApp(def){
     post.resize();
   });
 
+  // 大气透视：机位和漫游时雾收近，远处的楼和树一层层变淡；全景时雾推远，箱庭整体清楚
+  const FOG_ORBIT = def.fog?.orbit || [110, 300], FOG_CLOSE = def.fog?.close || [30, 190];
+  let fogMix = 0;
+  function stepFog(dt){
+    const want = (state.mode === 'spot' || state.mode === 'roam') ? 1 : 0;
+    fogMix += (want - fogMix) * (reduceMotion ? 1 : Math.min(1, dt * 2));
+    scene.fog.color.copy(cur.fog).lerp(cur.hor, fogMix * 0.5);
+    scene.fog.near = THREE.MathUtils.lerp(FOG_ORBIT[0], FOG_CLOSE[0], fogMix);
+    scene.fog.far = THREE.MathUtils.lerp(FOG_ORBIT[1], FOG_CLOSE[1], fogMix);
+  }
+
+  // 阴影相机：平时罩住整个箱庭（±58 m，每纹素约 5.7 cm）；停在带 shadow 的机位时收紧（±16 m 时每纹素约 1.6 cm）
+  let shadowCfg = null;
+  function stepShadow(){
+    const s = (state.mode === 'spot' && !nav.tween && state.spot?.shadow) || null;
+    if (s){
+      sun.target.position.set(...s.at);
+      sun.position.copy(sun.target.position).addScaledVector(cur.dir, s.dist || 60);
+    } else {
+      sun.target.position.set(0, 0, 0);
+      sun.position.copy(cur.dir).multiplyScalar(130);
+    }
+    if (s === shadowCfg) return;
+    shadowCfg = s;
+    const r = s ? (s.r || 16) : 58;
+    Object.assign(sun.shadow.camera, { left: -r, right: r, top: r, bottom: -r, far: s ? (s.far || 140) : 280 });
+    sun.shadow.normalBias = s ? 0.04 : 0.08;   // 纹素变小，法线偏移跟着减，免得投影离开物体
+    sun.shadow.camera.updateProjectionMatrix();
+  }
+
   const clock = new THREE.Clock();
   let T = 0, first = true;
   function frame(){
     const dt = Math.min(clock.getDelta(), 0.05); T += dt;
     stepSeason(dt, reduceMotion);
-    sun.position.copy(cur.dir).multiplyScalar(130); sun.target.position.set(0, 0, 0);
+    stepShadow();
     sun.color.copy(cur.sun); sun.intensity = cur.sunI;
     hemi.color.copy(cur.hs); hemi.groundColor.copy(cur.hg); hemi.intensity = cur.hI;
-    scene.fog.color.copy(cur.fog);
+    setRamp(cur.ramp);
+    stepFog(dt);
     sky.apply(cur);
     const dirty = flags.dirty > 0;
     for (const f of hooks.apply) f(cur, dirty);

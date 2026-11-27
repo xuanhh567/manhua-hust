@@ -3,7 +3,7 @@ import { THREE, C, R, rr, gauss, mulberry32, toon, mesh, canvasTex, tmp } from '
 import { SNOW } from '../../engine/season.js';
 import { building } from '../../engine/building.js';
 import { plantTrees, leafCarpet } from '../../engine/ginkgo.js';
-import { lanternLamp, bench, bike, scooter, parkedCar, stoneSign, person, photographer, shuttle } from '../../engine/props.js';
+import { lanternLamp, bench, bike, scooter, parkedCar, stoneSign, person, photographer, shuttle, addLampPools } from '../../engine/props.js';
 
 export const LEN = 86, W = 34;
 export const ALLEY = 7.8;        // 铺装半宽（含树外侧停车带）
@@ -36,13 +36,16 @@ export function build(app){
   lawn.position.y = -0.25; world.add(lawn);
   const ROAD = C('#d8d0c0'), LEAF_GROUND = C('#e2bf6c'), ROAD_SNOW = C('#eef2f5');
   const roadMat = toon('#d8d0c0', { map: slabTex() });
+  addLampPools(roadMat);
   const road = mesh(new THREE.BoxGeometry(ALLEY * 2, 0.12, LEN), roadMat, false, true);
   road.position.y = 0.06; world.add(road);
 
   const hedgeMat = toon('#6e8f3a');
+  const DOOR_Z = [-26, -8.5, 8.5, 26];   // 两侧楼的单元门都在正面中间
   const shrubs = [];
   for (const s of [-1, 1]) for (let z = -33; z < 41; z += rr(2.2, 3.4)){
     if (R() < 0.25) continue;
+    if (DOOR_Z.some(dz => Math.abs(z - dz) < 1.8)) continue;   // 单元门前留空
     shrubs.push([s * rr(8.0, 8.6), rr(0.45, 0.7), z, rr(0.55, 0.95)]);
   }
   const shrubI = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), hedgeMat, shrubs.length);
@@ -51,7 +54,7 @@ export function build(app){
 
   app.onApply((cur) => {
     lawnMat.color.copy(cur.lawn); hedgeMat.color.copy(cur.hedge);
-    roadMat.color.copy(ROAD).lerp(LEAF_GROUND, cur.carpet * 0.4).lerp(ROAD_SNOW, cur.snow * 0.9);
+    roadMat.color.copy(ROAD).lerp(LEAF_GROUND, cur.carpet * 0.4).lerp(ROAD_SNOW, cur.snow * 0.75);
   });
 
   /* ---------- 楼：两侧各 4 栋，尽头 1 栋 ---------- */
@@ -76,10 +79,16 @@ export function build(app){
     x = THREE.MathUtils.clamp(x, -ALLEY + 0.1, ALLEY - 0.1);
     carpet.push({ x, y: GROUND_Y + 0.004 + R() * 0.006, z: rr(Z_END + 0.5, 42.6) });
   }
-  leafCarpet(app, carpet);
+  // 03 机位前一小堆翘边落叶（用局部随机数，不影响后面车和行人的位置）
+  const rp = mulberry32(303), rpr = (a, b) => a + (b - a) * rp();
+  for (let i = 0; i < 520; i++) carpet.push({ x: rpr(-2.8, 0.8), y: GROUND_Y + 0.004 + (i % 5) * 0.006, z: rpr(0.5, 5.0), tilt: 0.4, s: rpr(0.3, 0.46) });   // 03 镜头在 z=6，叶子离镜头至少 1 米
+  // 镜头离地 5 厘米时，画面下半部分只是镜头前 0.1–1 米的地面：这里再铺一层平贴的小叶子当前景
+  for (let i = 0; i < 160; i++) carpet.push({ x: rpr(-1.9, -0.1), y: GROUND_Y + 0.003 + (i % 4) * 0.003, z: rpr(5.0, 5.86), tilt: 0.12, s: rpr(0.2, 0.3) });
+  const carpetI = leafCarpet(app, carpet);
+  addLampPools(carpetI.material);
 
   /* ---------- 路灯、长椅、树间的电动车和单车、停着的车、石碑 ---------- */
-  for (const [s, z] of [[-1, -28], [1, -16], [-1, -4], [1, 8], [-1, 20], [1, 32]]) lanternLamp(app, s * 6.5, z, { lightOffset: [-s * 0.2, 0] });
+  for (const [s, z] of [[-1, -28], [1, -16], [-1, -4], [1, 8], [-1, 20], [1, 32]]) lanternLamp(app, s * 6.5, z, { lightOffset: [-s * 0.6, 0] });
   bench(app, 6.4, -22, 0); bench(app, 6.4, 2.2, 0); bench(app, 6.4, 26.2, 0); bench(app, -6.4, -10, Math.PI); bench(app, -6.4, 14, Math.PI);
   const scooterCols = ['#ece9e2', '#f08a24', '#2b2b2b', '#9cc3d9', '#e6dcc4', '#ece9e2', '#d94f45'];
   let k = 0;
@@ -131,5 +140,5 @@ export const particles = {
   leaf(d, fresh){ d.p.set(rr(-5.8, 5.8), fresh ? rr(0.3, 13) : rr(10, 14), rr(Z_END + 1, 42)); d.v = rr(0.55, 1.0); },
   petal(d, fresh){ const s = R() < 0.5 ? -1 : 1; d.p.set(s * 6.8 + gauss() * 1.4, fresh ? rr(0.3, 4.5) : rr(3, 4.8), rr(30, 42)); d.v = rr(0.3, 0.6); },
   snow(d, fresh){ d.p.set(rr(-17, 17), fresh ? rr(0, 22) : rr(18, 24), rr(-43, 43)); d.v = rr(0.8, 1.4); },
-  firefly(d){ d.home.set((R() < 0.5 ? -1 : 1) * rr(5.2, 7.6), rr(0.5, 2.4), rr(Z_END + 1, 41)); d.p.copy(d.home); },
+  firefly(d){ const s = R() < 0.5 ? -1 : 1; d.home.set(s * (R() < 0.67 ? rr(5.0, 7.6) : rr(3.4, 5.4)), rr(0.6, 3.0), rr(Z_END + 1, 41)); d.p.copy(d.home); },
 };
