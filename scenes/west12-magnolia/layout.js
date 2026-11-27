@@ -66,9 +66,9 @@ export function build(app){
     h.position.set((HEDGE[0] + HEDGE[1]) / 2, GROUND_Y + 0.425, (z0 + z1) / 2); world.add(h);
   }
   const balls = [];
-  for (let z = Z0 + 2; z < Z1 - 1; z += rr(3.2, 4.0)){
+  for (let z = Z0 + 2; z < Z1 - 1; z += rr(6.0, 8.0)){
     if (Math.abs(z) < PATH_Z + 1) continue;
-    balls.push([-0.75 + rr(-0.1, 0.1), z, rr(0.7, 0.95)]);
+    balls.push([-0.8 + rr(-0.1, 0.1), z, rr(0.6, 0.8)]);
   }
   const ballI = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 2), ballMat, balls.length);
   balls.forEach(([x, z, r], i) => { M.compose(P.set(x, 0.16 + r * 0.8, z), Q.identity(), S.set(r, r * 0.92, r)); ballI.setMatrixAt(i, M); });
@@ -76,7 +76,7 @@ export function build(app){
 
   app.onApply((cur) => {
     lawnMat.color.copy(cur.lawn);
-    hedgeMat.color.copy(cur.hedge).lerp(GOLD, 0.45 * (1 - cur.snow));     // 金叶女贞，顶上偏金黄
+    hedgeMat.color.copy(cur.hedge).lerp(GOLD, 0.25 * (1 - cur.snow));     // 金叶女贞，顶上偏金黄
     ballMat.color.copy(cur.hedge).multiplyScalar(0.92);
     paveMat.color.copy(PAVE).lerp(PAVE_SNOW, cur.snow * 0.8);
     parkMat.color.copy(PAVE).multiplyScalar(0.93).lerp(PAVE_SNOW, cur.snow * 0.75);
@@ -113,7 +113,7 @@ export function build(app){
   plantCamphors(app, cams);
 
   /* ---------- 路灯、长椅 ---------- */
-  for (const z of [-33, -19, -5, 9, 23, 37]) lanternLamp(app, WALK[0] + 0.5, z, { lightOffset: [-1.2, 0] });
+  for (const z of [-33, -21, -9, 3, 15, 27, 39]) lanternLamp(app, WALK[0] + 0.5, z, { lightOffset: [-1.2, 0] });
   for (const z of [-20, 20]) bench(app, LAWN[0] - 0.9, z, Math.PI);
 
   /* ---------- 停车带：一排排电动车和单车，车头朝路 ---------- */
@@ -145,7 +145,7 @@ export function build(app){
   ];
   for (const w of walkers) if (w.bike) world.add(w.bike);
   const car = shuttle(app);
-  car.position.set(6.8, 0.08, 0);
+  car.position.set(10.2, 0.08, 0);   // 往北（-z）开，走东侧车道
   let carZ = 20;
   const ZMIN = Z0 + 3, ZMAX = Z1 - 1, ZSPAN = ZMAX - ZMIN;
   const wrapZ = (z) => ((z - ZMIN) % ZSPAN + ZSPAN) % ZSPAN + ZMIN;

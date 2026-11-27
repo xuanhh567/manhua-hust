@@ -4,7 +4,7 @@
 // 季节变化全在显卡里按 uniform 缩放，不重算实例矩阵；另含树下的落花 petalCarpet
 import { THREE, C, tmp, UP, mulberry32, toon } from './ctx.js';
 import { petalGeo } from './leaf.js';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { SNOW, state } from './season.js';
 
 const { clamp, smoothstep } = THREE.MathUtils;
@@ -25,7 +25,7 @@ const KIND = {
 };
 const BRANCH = '#3f3633', FUZZ = '#8f8a6e';
 const NEAR = 13, FAR = 32;       // 花、叶、冬芽的远近渐变距离（米），长焦按比例缩短
-const LUMP_NEAR = 9, LUMP_FAR = 34;   // 花云按实际距离收：人钻到树下时花云收没，露出枝条和天空；长焦隔得远时花云还在
+const LUMP_NEAR = 9, LUMP_FAR = 34;   // 花云的远近渐变：人钻到树下时花云收没，露出枝条和天空；只按焦距的平方根缩短，长焦隔得远时花云还剩一些
 
 /* ---------- 共享 uniform ---------- */
 const MU = {
@@ -45,7 +45,7 @@ const VBODY = {
       transformed *= smoothstep(0.0, 0.35, vLod) * bl;`,
   leaf: 'transformed *= smoothstep(0.0, 0.35, vLod) * smoothstep(mh * 0.4, mh * 0.4 + 0.6, uLeaf);',
   fuzz: 'transformed *= smoothstep(0.0, 0.5, vLod) * smoothstep(mh * 0.3, mh * 0.3 + 0.7, uFuzz);',
-  lump: `float lodR = 1.0 - smoothstep(${LUMP_NEAR.toFixed(1)}, ${LUMP_FAR.toFixed(1)}, distance(lodC, uCamPos) * (0.85 + 0.3 * mh));
+  lump: `float lodR = 1.0 - smoothstep(${LUMP_NEAR.toFixed(1)}, ${LUMP_FAR.toFixed(1)}, distance(lodC, uCamPos) * sqrt(uZoom) * (0.85 + 0.3 * mh));
       vLod = lodR; vPuff = aPuff;
       transformed *= (1.0 - lodR) * uLumpS;`,
   carpet: 'transformed *= smoothstep(mh * 0.6, mh * 0.6 + 0.4, uBloom);',
@@ -145,30 +145,34 @@ function flowerGeo(){
   }
   return g;
 }
-// 花簇：一团花云由 11 个小圆泡（低面数二十面体，法线按圆泡算成圆滑的）围着一个内芯拼成，偏向上半球；
-// 每个圆泡带一个随机数 aPuff，片元里按它定深浅。单位大小，外缘约在半径 1 处
+// 花簇：一个细分球面上鼓出 10 个圆包（偏向上半球），像一团菜花；表面圆滑，只在包和包之间的凹缝出墨线。
+// aPuff 记每个顶点所在圆包的「鼓起程度 × 这个包的随机数」，片元里包顶偏白（远看像一朵朵花）。单位大小，外缘约在半径 1 处
 function puffGeo(){
-  const rnd = mulberry32(31), parts = [];
-  const add = (c, r, ry, h) => {
-    const g = new THREE.IcosahedronGeometry(1, 0);
-    const p = g.attributes.position, n = g.attributes.normal;
-    for (let i = 0; i < p.count; i++){
-      const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-      n.setXYZ(i, x, y, z);
-      p.setXYZ(i, c.x + x * r, c.y + y * r * ry, c.z + z * r);
-    }
-    g.deleteAttribute('uv');
-    g.setAttribute('aPuff', new THREE.Float32BufferAttribute(new Array(p.count).fill(h), 1));
-    parts.push(g);
-  };
-  add(V(0, 0, 0), 0.62, 0.85, 0.3);
-  const N = 11;
+  const rnd = mulberry32(31);
+  let g = new THREE.IcosahedronGeometry(1, 3); g.deleteAttribute('normal'); g.deleteAttribute('uv');
+  g = mergeVertices(g);
+  const N = 10, cs = [];
   for (let i = 0; i < N; i++){
-    const y = 1 - 1.5 * (i + 0.5) / N, rr = Math.sqrt(Math.max(0, 1 - y * y)), a = i * 2.39996;
-    const c = V(Math.cos(a) * rr, y * 0.8, Math.sin(a) * rr).multiplyScalar(0.62);
-    add(c, 0.3 + rnd() * 0.12, 0.85, rnd());
+    const y = 1 - 1.55 * (i + 0.5) / N, rr = Math.sqrt(Math.max(0, 1 - y * y)), a = i * 2.39996;
+    cs.push({ d: V(Math.cos(a) * rr, y, Math.sin(a) * rr).normalize(), h: rnd(), k: 0.85 + rnd() * 0.3 });
   }
-  return mergeGeometries(parts);
+  const p = g.attributes.position, puff = new Float32Array(p.count), v = V();
+  for (let i = 0; i < p.count; i++){
+    v.fromBufferAttribute(p, i);
+    let best = 0, bh = 0;
+    for (const c of cs){
+      const t = Math.max(0, v.dot(c.d));
+      const b = Math.pow(t, 9) * c.k;           // 包的形状：越靠近包心越鼓
+      if (b > best){ best = b; bh = c.h; }
+    }
+    const r = 0.7 + 0.3 * best;
+    v.multiplyScalar(r); v.y *= 0.88;
+    p.setXYZ(i, v.x, v.y, v.z);
+    puff[i] = best > 0.55 ? 0.35 + 0.65 * bh : 0.2 * bh;   // 包顶取这个包的随机数，凹缝里偏暗
+  }
+  g.setAttribute('aPuff', new THREE.Float32BufferAttribute(puff, 1));
+  g.computeVertexNormals();
+  return g;
 }
 // 冬芽：上尖下圆的小毛笔头，轴向 +y，高 1
 function fuzzGeo(){
@@ -185,7 +189,7 @@ function leafGeo(){
 }
 
 /* ---------- 长一棵树的骨架 ----------
- * 树干在 1.1–1.7 m 处分成 3–5 根主枝，每级再分 2–3 枝，第 4 级是末梢枝；末梢枝上长 5–7 根小枝，小枝梢头开花
+ * 树干在 1.4–2.0 m 处分成 3–5 根主枝，每级再分 2–3 枝，第 4 级是末梢枝；末梢枝上长 5–7 根小枝，小枝梢头开花
  * 所有枝条收在一个椭球树冠里（中心在 0.56 倍树高，横向半径 r，竖向半径 0.43 倍树高，冠底离地约 1.2 m）；lean 把树冠整体推向一侧 */
 function grow(t, ti, out){
   const rnd = mulberry32(t.seed ?? (ti * 7919 + 13)), lr = (a, b) => a + (b - a) * rnd();
@@ -194,7 +198,7 @@ function grow(t, ti, out){
   const cc = V(t.x + (t.lean?.[0] || 0), t.y + t.h * 0.56, t.z + (t.lean?.[1] || 0));
   const ry = t.h * 0.43, rxz = t.r;
   const inside = (p) => ((p.x - cc.x) / rxz) ** 2 + ((p.y - cc.y) / ry) ** 2 + ((p.z - cc.z) / rxz) ** 2;
-  const fork = lr(1.1, 1.7) * S, r0 = 0.13 * S * (t.r / 4.2);
+  const fork = lr(1.4, 2.0) * S, r0 = 0.13 * S * (t.r / 4.2);
   const tdir = V(lr(-0.08, 0.08), 1, lr(-0.08, 0.08)).normalize();
   out.segs.push({ p: base.clone(), dir: tdir, len: fork + 0.15, r: r0 });
   const top = base.clone().addScaledVector(tdir, fork);
@@ -223,7 +227,7 @@ function grow(t, ti, out){
       const o = q.clone().sub(cc); o.y = 0;
       if (o.lengthSq() < 1e-4) o.set(rnd() - 0.5, 0, rnd() - 0.5);
       o.normalize();
-      const nd = d.clone().multiplyScalar(0.8).add(V(lr(-0.6, 0.6), lr(-0.3, 0.35), lr(-0.6, 0.6))).addScaledVector(o, 0.35).normalize();
+      const nd = d.clone().multiplyScalar(c === 0 ? 0.8 : 0.5).add(V(lr(-0.8, 0.8), lr(-0.3, 0.35), lr(-0.8, 0.8))).addScaledVector(o, 0.4).normalize();
       branch(q, nd, len * lr(0.58, 0.72), r * 0.6, lvl + 1);
     }
   }
@@ -250,19 +254,19 @@ function grow(t, ti, out){
     const c = pts.reduce((a, b) => a.add(b), V()).multiplyScalar(1 / pts.length);
     let rad = 0; for (const q of pts) rad = Math.max(rad, q.distanceTo(c));
     c.lerp(p.clone().addScaledVector(d, L * 0.6), 0.2);
-    out.lumps.push({ p: c, r: Math.max(0.5 * S, rad * 0.8), ti, rot: rnd() * 6.28, tilt: lr(-0.3, 0.3), v: lr(-1, 1) });
+    out.lumps.push({ p: c, r: Math.max(0.6 * S, rad * 1.0), ti, rot: rnd() * 6.28, tilt: lr(-0.3, 0.3), v: lr(-1, 1) });
   }
 
   // 树冠内芯：几团大一点的花云把各簇之间的空当填上，远看连成一整片（近处同样收小，露出枝条和天空）
   for (let j = 0; j < 9; j++){
     const a = j * 2.39996 + lr(-0.3, 0.3), u = lr(0.35, 0.7);
     const p = V(cc.x + Math.cos(a) * rxz * u, cc.y + lr(-0.25, 0.45) * ry, cc.z + Math.sin(a) * rxz * u);
-    out.lumps.push({ p, r: lr(1.0, 1.3) * S * (rxz / 4.2), ti, rot: rnd() * 6.28, tilt: lr(-0.3, 0.3), v: lr(-1, 0.4), core: true });
+    out.lumps.push({ p, r: lr(1.3, 1.7) * S * (rxz / 4.2), ti, rot: rnd() * 6.28, tilt: lr(-0.3, 0.3), v: lr(-1, 0.4), core: true });
   }
   const n = t.leaders ?? (3 + Math.floor(rnd() * 2.5));
   const a0 = rnd() * 6.283;
   for (let i = 0; i < n; i++){
-    const a = a0 + i * 6.283 / n + lr(-0.3, 0.3), th = lr(0.4, 1.0);
+    const a = a0 + i * 6.283 / n + lr(-0.3, 0.3), th = lr(0.3, 0.8);
     const d = V(Math.sin(th) * Math.cos(a), Math.cos(th), Math.sin(th) * Math.sin(a));
     if (t.lean) d.add(V(t.lean[0], 0, t.lean[1]).multiplyScalar(0.06)).normalize();
     branch(top, d, lr(0.34, 0.44) * t.h, r0 * 0.62, 1);
@@ -381,7 +385,7 @@ export function plantMagnolias(app, trees){
   });
   app.onApply((cur) => {
     const glow = clamp(0.42 - cur.night * 0.5 + (cur.dir.y < 0.6 ? 0.12 : 0), 0.04, 0.55);
-    flowerMat.emissiveIntensity = glow * 1.1; lumpMat.emissiveIntensity = glow * 0.85; leafMat.emissiveIntensity = glow * 0.7;
+    flowerMat.emissiveIntensity = glow * 1.5; lumpMat.emissiveIntensity = glow * 0.85; leafMat.emissiveIntensity = glow * 0.7;
     const lowSun = 1 - smoothstep(cur.dir.y, 0.48, 0.72);
     MU.uTrans.value = (1 - smoothstep(cur.night, 0.35, 0.9)) * (0.5 + 0.5 * lowSun);
     MU.uSnow.value = cur.snow;
