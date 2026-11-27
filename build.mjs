@@ -11,9 +11,24 @@ const ids = readdirSync('scenes').filter(d => existsSync(`scenes/${d}/scene.json
 const template = readFileSync('engine/template.html', 'utf8');
 mkdirSync('docs', { recursive: true }); mkdirSync('dist', { recursive: true });
 const metas = [];
+// 场景里 import 的 osm.json 打包前瘦身：标签只留布局会用到的几项，商业场所去掉名字，
+// 这样单文件 HTML 里不会带上 OSM 里的真实品牌名（7-Eleven 之类），也小一些
+const KEEP_TAGS = new Set(['building', 'building:levels', 'leisure', 'bridge', 'natural', 'water', 'waterway', 'landuse', 'layer', 'highway', 'footway', 'sport', 'surface']);
+const SHOPPY = new Set(['fast_food', 'cafe', 'bar', 'pub', 'bank', 'atm', 'fuel', 'pharmacy', 'restaurant', 'ice_cream']);
+const slimOsm = { name: 'slim-osm', setup(b){
+  b.onLoad({ filter: /osm\.json$/ }, (args) => {
+    const d = JSON.parse(readFileSync(args.path, 'utf8'));
+    for (const f of d.features || []){
+      const t = f.tags || {};
+      if (Object.keys(t).some(k => k.startsWith('brand')) || t.shop || SHOPPY.has(t.amenity)) f.name = null;
+      f.tags = Object.fromEntries(Object.entries(t).filter(([k]) => KEEP_TAGS.has(k)));
+    }
+    return { contents: JSON.stringify(d), loader: 'json' };
+  });
+} };
 for (const id of ids){
   const meta = JSON.parse(readFileSync(`scenes/${id}/scene.json`, 'utf8'));
-  const r = await build({ entryPoints: [`scenes/${id}/main.js`], bundle: true, minify: true, format: 'iife', target: 'es2020', write: false, legalComments: 'none' });
+  const r = await build({ entryPoints: [`scenes/${id}/main.js`], bundle: true, minify: true, format: 'iife', target: 'es2020', write: false, legalComments: 'none', plugins: [slimOsm] });
   const js = r.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
   // 没有 WebGL 时显示的四季静态图（make-stills.sh 生成）
   const stills = {};

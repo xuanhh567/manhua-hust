@@ -95,6 +95,15 @@ function enc(pts){
 const r1 = (v) => Math.round(v * 10) / 10;
 
 /* ---------- 分类 ---------- */
+// 商业场所：带品牌标签、店铺、对外营业的餐饮和金融网点（校内食堂、餐厅保留名字）
+const SHOPPY = new Set(['fast_food', 'cafe', 'bar', 'pub', 'bank', 'atm', 'fuel', 'pharmacy', 'car_wash', 'ice_cream', 'parcel_locker', 'vending_machine']);
+function commercial(p){
+  if (Object.keys(p).some(k => k.startsWith('brand'))) return true;
+  if (p.shop && p.shop !== 'mall') return true;
+  if (SHOPPY.has(p.amenity)) return true;
+  if (p.amenity === 'restaurant' && !/食堂|餐厅|食府|食荟/.test(p.name || '')) return true;
+  return false;
+}
 const GREEN = new Set(['grass', 'meadow', 'village_green', 'recreation_ground', 'flowerbed', 'farmland', 'orchard', 'cemetery', 'allotments', 'plant_nursery']);
 const RESID = new Set(['residential', 'commercial', 'retail', 'industrial', 'education', 'railway', 'garages']);
 function areaClass(p){
@@ -163,7 +172,8 @@ export function buildMapData(src = 'map/osm/hust.geojson'){
   for (const f of fc.features){
     const g = f.geometry, p = f.properties || {};
     if (p._campus === true) continue;
-    const name = p.name || p['name:zh'] || null;
+    // 商业场所（连锁品牌、店铺、快餐、银行、ATM 等）不标名字：地图上不出现真实品牌
+    const name = commercial(p) ? null : (p.name || p['name:zh'] || null);
     if (g.type === 'Point'){
       if (name && (p.place === 'locality')) labelCands.push({ name, x: proj(g.coordinates)[0], z: proj(g.coordinates)[1], kind: 'area', area: 300000 });
       continue;
