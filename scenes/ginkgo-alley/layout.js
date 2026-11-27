@@ -34,6 +34,30 @@ for (const s of [-1, 1]) for (let z = ZA0 + 0.2 + (s > 0 ? TREE_DZ / 2 : 0); z <
 
 const { smoothstep: sstep, clamp } = THREE.MathUtils;
 
+// 东口停着的两辆车：[颜色, x, z, 朝向]。车头在局部 +z；北侧那辆车头朝西（π），两辆都是靠右停（北侧往西开、南侧往东开）
+//   南侧那辆离银杏树干 (-4.31, 75.85) 留出 0.25 m，北侧那辆整个车身在铺装里（铺装到 x = 7）
+const CARS_E = [['#ecebe6', 5.9, 81.0, Math.PI + 0.02], ['#d9d6cf', -5.75, 76.4, -0.03]];
+// 两棵玉兰都在东口北侧（树冠半径约 2 m，高 1.7–4.9 m）：一棵在楼头外，一棵在楼前两棵银杏 (73.6, 78.2) 之间。
+//   01 长焦从 z≈85 往西拍，水平半角 12.7°：离镜头 9 m、横向 5.2 m 在画面外（种在 z 58.6 那样的地方会被画框切掉半个树冠）
+//   楼前这棵 x = 5.2：树冠外沿 7.25，碰不到墙上的空调（7.33，高 3.2–3.7）和窗套（7.47）；二楼阳台在 z 65–68，离得远
+export const MAGS = [[6.3, 84.3], [5.2, 75.9]];
+// 站着、蹲着、坐着的人都待在银杏行里两棵树的正中间（离树干约 2.5 m），把巷子中间让给路人、电瓶车和漫游镜头
+//   [上衣, 裤子, x, z, 朝向, 姿势]
+const STILL = [
+  ['#2c2c30', '#3b3f4a', 4.4, 31.0, Math.PI, 'stand'],
+  ['#e9e2d4', '#2f3340', 4.45, 26.0, -2.7, 'crouch'],
+  ['#3a3a3f', '#25262b', -4.3, 23.5, 0.4, 'sit'],
+  ['#7a5a44', '#2b2b2b', -4.35, 48.5, 2.6, 'stand'],
+  ['#c95b4f', '#2f3340', 4.45, -24.0, -0.3, 'crouch'],
+];
+// 巷子里按 x 分道（各自沿 z 直线走，互不相穿），都靠右走：
+//   电瓶车 x = -2.5（车身 -3.38..-1.62，往东）
+//   南半边一条往东的人行道 x ≈ -0.9（人身 -1.2..-0.6），北半边往东 x ≈ 1.55、往西 x ≈ 2.4（推车的人车在他右手边 x≈2.9）
+//   漫游镜头在 x -0.1..0.7（眼高 1.7），03 贴地机位在 x = 0.3：这一条带里不走人
+//   同一条道上的人速度一样、间距不变，所以各人的 x 可以在道里稍微错开，看着不像排队
+const LANE_S = -0.9, LANE_E = 1.55, LANE_W = 2.4, SPEED_S = 0.78, SPEED_E = 0.9, SPEED_W = 0.7;
+export const SHUTTLE_X = -2.5;
+
 function slabTex(rx, rz){
   const c = document.createElement('canvas'); c.width = c.height = 256;
   const g = c.getContext('2d'); g.fillStyle = '#ffffff'; g.fillRect(0, 0, 256, 256);
@@ -90,6 +114,21 @@ function cutTo(p, q){
   for (let k = 0; k < 30; k++){ const m = (lo + hi) / 2; inBox([p[0] + (q[0] - p[0]) * m, p[1] + (q[1] - p[1]) * m]) ? (lo = m) : (hi = m); }
   return [p[0] + (q[0] - p[0]) * lo, p[1] + (q[1] - p[1]) * lo];
 }
+// 多边形裁到底座矩形里
+function clipRect(poly){
+  const edges = [[0, X0, 1], [0, X1, -1], [1, Z0, 1], [1, Z1, -1]];   // [坐标轴, 边界值, 保留一侧]
+  for (const [ax, v, sg] of edges){
+    const out = [], inside = (p) => (p[ax] - v) * sg >= 0;
+    for (let i = 0; i < poly.length; i++){
+      const p = poly[i], q = poly[(i + 1) % poly.length], ip = inside(p), iq = inside(q);
+      if (ip) out.push(p);
+      if (ip !== iq){ const t = (v - p[ax]) / (q[ax] - p[ax]); out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]); }
+    }
+    poly = out;
+    if (poly.length < 3) return poly;
+  }
+  return poly;
+}
 function ribbonGeo(lines, w, y){
   const pos = [], idx = [];
   for (const line of lines){
@@ -100,14 +139,17 @@ function ribbonGeo(lines, w, y){
       if (!ib) b = cutTo(a, b); else if (!ia) a = cutTo(b, a);
       const dx = b[0] - a[0], dz = b[1] - a[1], L = Math.hypot(dx, dz);
       if (L < 1e-3) continue;
-      const ux = dx / L, uz = dz / L, e = w / 2, nx = -uz * e, nz = ux * e, n = pos.length / 3;
-      // 两头往外延长半个路宽，拐角不留缺口；伸出底座的不延长
-      const ea = ia && i ? e : 0, eb = ib && inBox([b[0] + ux * e, b[1] + uz * e]) ? e : 0;
+      const ux = dx / L, uz = dz / L, e = w / 2, nx = -uz * e, nz = ux * e;
+      // 折线中间的拐点两边各往外延长半个路宽，拐角不留缺口；线的两头（接到别的路中线上，或者是尽头）不延长，免得伸过对面那条路
+      const ea = ia && i ? e : 0, eb = ib && i + 2 < line.length ? e : 0;
       const a2 = [a[0] - ux * ea, a[1] - uz * ea], b2 = [b[0] + ux * eb, b[1] + uz * eb];
-      // 四个角夹回底座里：靠着底座边的路，路宽不伸出底座
-      const cx = (v) => clamp(v, X0, X1), cz = (v) => clamp(v, Z0, Z1);
-      pos.push(cx(a2[0] + nx), y, cz(a2[1] + nz), cx(a2[0] - nx), y, cz(a2[1] - nz), cx(b2[0] + nx), y, cz(b2[1] + nz), cx(b2[0] - nx), y, cz(b2[1] - nz));
-      idx.push(n, n + 2, n + 1, n + 1, n + 2, n + 3);
+      // 整个四边形用底座矩形裁一遍（Sutherland–Hodgman），靠着底座边的路沿着底座边切齐，不会一个角一个角地夹出台阶
+      const poly = clipRect([[a2[0] + nx, a2[1] + nz], [b2[0] + nx, b2[1] + nz], [b2[0] - nx, b2[1] - nz], [a2[0] - nx, a2[1] - nz]]);
+      if (poly.length < 3) continue;
+      const n = pos.length / 3;
+      for (const [px, pz] of poly) pos.push(px, y, pz);
+      // 按多边形顶点顺序扇形三角化，绕向和原来的 (a+n, b+n, a−n) 一致（正面朝上）
+      for (let k = 1; k + 1 < poly.length; k++) idx.push(n, n + k, n + k + 1);
     }
   }
   const g = new THREE.BufferGeometry();
@@ -159,13 +201,15 @@ export function build(app){
   road.position.set(0, 0.06, (ZA0 + ZA1) / 2); world.add(road);
   for (const m of [asphMat, laneMat, footMat, padMat]) addLampPools(m, { radius: 2.4 });
 
-  /* ---------- 墙脚灌木：只在有墙的地方，单元门前留空 ---------- */
+  /* ---------- 墙脚灌木：只在有墙的地方，单元门前、东口两辆停着的车旁边留空 ---------- */
   const hedgeMat = toon('#6e8f3a');
   const shrubs = [];
   for (const s of [-1, 1]) for (let z = -66; z < 81.5; z += rr(2.2, 3.4)){
     if (R() < 0.25 || !wallAt(z)) continue;
     if (s < 0 && nearDoor(z)) continue;
-    shrubs.push([s * rr(7.2, 7.5), rr(0.45, 0.7), z, rr(0.5, 0.85)]);
+    const sh = [s * rr(7.2, 7.5), rr(0.45, 0.7), z, rr(0.5, 0.85)];   // 先取完随机数再判断，后面的随机序列不变
+    if (CARS_E.some(([, cx, cz]) => Math.sign(cx) === s && Math.abs(z - cz) < 2.3 + sh[3])) continue;
+    shrubs.push(sh);
   }
   const shrubI = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), hedgeMat, shrubs.length);
   shrubs.forEach(([x, y, z, r], i) => { M.compose(P.set(x, y, z), Q.identity(), S.set(r, r * 0.8, r)); shrubI.setMatrixAt(i, M); });
@@ -185,17 +229,18 @@ export function build(app){
     unitsOf(b).forEach((u, j) => building(app, { x: xc, z: u.z, len: u.len, depth, floors: 5, face: 1, back: true, wall: WALLS[i % 4], seed: 11 + i * 29 + j * 7 }));
   });
 
-  /* ---------- 树：两排银杏（株距 5 m，横巷处空一棵），东口两棵玉兰、两棵常绿树 ---------- */
+  /* ---------- 树：两排银杏（株距 5 m，横巷处空一棵），两棵玉兰，东口南侧一棵常绿树 ---------- */
+  // 常绿树的树冠半径约 3.5 m，只有东口楼外面放得下（x = -5.9 时树冠刚好不碰南侧楼的东山墙角）；巷子里贴着楼种会扎进墙和阳台，所以北侧不种
   const trees = TREES.map(t => ({ kind: 'ginkgo', side: t.side, x: t.x + rr(-0.12, 0.12), y: GROUND_Y, z: t.z + rr(-0.3, 0.3), h: rr(11.5, 13.5), tilt: t.side * rr(0.015, 0.045) }));
-  for (const [x, z] of [[6.3, 84.3], [-6.4, 70.6]]) trees.push({ kind: 'mag', side: 0, x, y: GROUND_Y, z, h: rr(2.2, 2.6), tilt: 0 });
-  for (const [x, z] of [[-6.2, 84.6], [6.5, 73.2]]) trees.push({ kind: 'ever', side: 0, x, y: GROUND_Y, z, h: rr(3.0, 3.6), tilt: 0 });
+  for (const [x, z] of MAGS) trees.push({ kind: 'mag', side: 0, x, y: GROUND_Y, z, h: rr(2.2, 2.6), tilt: 0 });
+  for (const [x, z] of [[-5.9, 84.6]]) trees.push({ kind: 'ever', side: 0, x, y: GROUND_Y, z, h: rr(3.0, 3.6), tilt: 0 });
   plantTrees(app, trees);
   // 光柱从树冠下缘（7.5–10 m）的缝隙斜射下来；黄昏太阳在西头巷子尽头，光柱往 +z 落约 17 m，顶端 z 不超过 62，落点停在 01 机位前面
   addLightShafts(app, { area: { x: [-3.4, 3.4], y: [7.5, 10], z: [-10, 62] }, count: 22, width: [0.45, 1.3], seed: 5 });
 
-  // 03 机位前的翘边落叶堆：中心在 (-1, 44.8)，往外密度按高斯衰减，01 长焦和漫游里看不出边界
+  // 03 机位前的翘边落叶堆：中心在 (0.3, 44.8)（03 镜头正前方），往外密度按高斯衰减，01 长焦和漫游里看不出边界
   // 叶子会比 03 的镜头（离地 5 厘米）还高，要写深度，挡住后面的物体，叶子之间也按远近遮挡
-  const PILE_Z = 44.8, CAM3_Z = 48;
+  const PILE_Z = 44.8, CAM3_Z = 48, CAM3_X = 0.3;
   const rp = mulberry32(303), rpr = (a, b) => a + (b - a) * rp();
   const rg = () => { let u = 0, v = 0; while (!u) u = rp(); while (!v) v = rp(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
   const pile = [];
@@ -204,29 +249,36 @@ export function build(app){
     const z = PILE_Z + gz * 1.1;
     if (z > CAM3_Z - 1) continue;                            // 叶子离镜头至少 1 米
     if (rp() > Math.exp(-0.5 * (gx * gx + gz * gz) * 0.6)) continue;
-    pile.push({ x: -1 + gx * 0.9, y: GROUND_Y + 0.004 + (pile.length % 5) * 0.006, z, tilt: 0.4, s: rpr(0.3, 0.46) });
+    pile.push({ x: CAM3_X + gx * 0.9, y: GROUND_Y + 0.004 + (pile.length % 5) * 0.006, z, tilt: 0.4, s: rpr(0.3, 0.46) });
   }
   // 镜头离地 5 厘米时，画面下半部分只是镜头前 0.1–1 米的地面：这里再铺一层几乎平贴的小叶子当前景
-  for (let i = 0; i < 160; i++) pile.push({ x: rpr(-1.9, -0.1), y: GROUND_Y + 0.003 + (i % 4) * 0.003, z: rpr(CAM3_Z - 1, CAM3_Z - 0.14), tilt: 0.12, s: rpr(0.2, 0.3) });
+  for (let i = 0; i < 160; i++) pile.push({ x: CAM3_X + rpr(-0.9, 0.9), y: GROUND_Y + 0.003 + (i % 4) * 0.003, z: rpr(CAM3_Z - 1, CAM3_Z - 0.14), tilt: 0.12, s: rpr(0.2, 0.3) });
   const pileI = leafCarpet(app, pile, { depthWrite: true, fine: true, glow: 1 });
   addLampPools(pileI.material, { radius: 2.4 });
 
   /* ---------- 路灯、长椅、树间的电动车和单车、停着的车、石碑 ---------- */
-  // 路灯约 12.8 m 一盏、两侧交替，正好避开单元门
+  // 最近的单元门；要让开时往离门远的那一边挪
+  const doorOf = (z) => DOORS.reduce((a, d) => Math.abs(z - d) < Math.abs(z - a) ? d : a, Infinity);
+  const awayFrom = (z, d, r) => Math.abs(z - d) < r ? d + (z < d ? -r : r) : z;
+  // 路灯约 12.8 m 一盏、两侧交替，避开单元门（门两侧雨棚各宽 1.4 m）
+  // 灯在 |x| = 6.1：灯笼外沿 6.36，不碰二楼阳台的栏板（外沿 |x| = 6.46）
+  const lamps = [];
   for (let k = 0; k < 13; k++){
     const s = k % 2 ? 1 : -1;
     let z = -74 + k * 12.8;
-    if (s < 0 && nearDoor(z, 1.6)) z += 2.6;
-    lanternLamp(app, s * 6.3, z, { lightOffset: [-s * 1.1, 0] });   // 光池中心在 ±5.2，半径 2.4，落在铺装以内
+    if (s < 0) z = awayFrom(z, doorOf(z), 2.6);
+    lanternLamp(app, s * 6.1, z, { lightOffset: [-s * 0.9, 0] });   // 光池中心在 ±5.2，半径 2.4，落在铺装以内
+    lamps.push([s, z]);
   }
+  // 长椅长 1.8 m：南侧的要让开单元门的台阶和雨棚（|Δz| ≥ 0.9 + 1.4 + 0.5），两侧都要离路灯 1.4 m 以上
   const benches = [];
   for (const [s, z] of [[1, 20], [1, 44.2], [1, 69.6], [-1, 32], [-1, 56], [1, -6.5], [-1, 9], [1, -30], [-1, -18], [1, -55], [-1, -42], [-1, -68]]){
-    let zz = z;
-    if (s < 0 && nearDoor(zz, 2.2)) zz += 3.2;
+    let zz = s < 0 ? awayFrom(z, doorOf(z), 2.8) : z;
+    for (const [ls, lz] of lamps) if (ls === s && Math.abs(zz - lz) < 1.4) zz = lz + (zz < lz ? -1.4 : 1.4);
     bench(app, s * 6.1, zz, s > 0 ? 0 : Math.PI); benches.push([s, zz]);
   }
   // 东三路对面楼前、东口：停着的车
-  const cars = [['#2f3e5c', -6.2, -88.9, 0.05], ['#c9c6bf', -3.4, -89.0, -0.04], ['#8c2b2b', -0.6, -88.8, 0.08], ['#ecebe6', 6.2, 81.0, 0.02], ['#d9d6cf', -5.5, 76.4, -0.03]];
+  const cars = [['#2f3e5c', -6.2, -88.9, 0.05], ['#c9c6bf', -3.4, -89.0, -0.04], ['#8c2b2b', -0.6, -88.8, 0.08], ...CARS_E];
   for (const [c, x, z, r] of cars) parkedCar(app, c, x, z, r);
   // 落叶堆得厚的地方：[x, z, x 向半径, z 向半径]
   const heaps = [...benches.map(([s, z]) => [s * 6.1, z, 0.6, 1.2]), ...cars.map(([, x, z]) => [x, z, 1.0, 2.0])];
@@ -236,6 +288,9 @@ export function build(app){
     if (R() < 0.45 || t.z > 72 || t.z < ZA0 + 2) continue;
     const z = t.z + rr(1.4, 2.6);
     if (Math.abs(z - CROSS_Z) < 2.6 || (t.side < 0 && nearDoor(z, 2.0)) || benches.some(([s, bz]) => s === t.side && Math.abs(bz - z) < 1.8)) continue;
+    // 也不挨着路灯、不挤到树行里拍照的人身后、不碰南侧那棵玉兰
+    if (lamps.some(([s, lz]) => s === t.side && Math.abs(lz - z) < 1.3) || STILL.some(([, , px, pz]) => Math.sign(px) === t.side && Math.abs(pz - z) < 1.8)
+      || MAGS.some(([mx, mz]) => Math.sign(mx) === t.side && Math.abs(mz - z) < 1.6)) continue;
     const v = R() < 0.22 ? bike(['#2f2f2f', '#3f7cc8', '#d64541'][k % 3], true) : scooter(scooterCols[k % scooterCols.length]);
     v.position.set(t.side * rr(5.2, 5.8), GROUND_Y, z);
     v.rotation.y = t.side * Math.PI / 2 + rr(-0.35, 0.35);
@@ -259,7 +314,7 @@ export function build(app){
     d += 0.5 * sstep(ax, 5.1, 6.9);                                      // 停车带、墙脚
     d -= 0.18 * bump(x - 0.35 * Math.sin(z * 0.085 + 1.2), 0, 1.5);      // 中线踩薄的一条，随 z 稍稍蜿蜒
     d += 0.42 * rootAt(x, z) + 0.3 * heapAt(x, z);
-    d += 0.3 * bump(x + 1, Math.max(0, Math.abs(z - (PILE_Z + 0.7)) - 1.5), 0.9);   // 03 机位前景，接上那堆翘边落叶
+    d += 0.3 * bump(x - CAM3_X, Math.max(0, Math.abs(z - (PILE_Z + 0.7)) - 1.5), 0.9);   // 03 机位前景，接上那堆翘边落叶
     d -= 0.12 * (1 - sstep(z, ZA0 + 1, ZA0 + 6)) + 0.12 * sstep(z, ZA1 - 4, ZA1);    // 两头接马路的地方扫得勤一些
     d += 0.18 * fbm(x, z);
     return clamp(d, 0, 1);
@@ -303,23 +358,23 @@ export function build(app){
   stoneSign(app, { title: '银杏道', sub: 'GINKGO AVENUE · HUST', x: -5.0, z: 83.2, rotY: 0.25 });
 
   /* ---------- 人：站着拍、蹲着拍、坐在落叶里，再加几位路人和推车的人 ---------- */
-  photographer(app, '#2c2c30', '#3b3f4a', 0.7, 28.5, Math.PI, 'stand');
-  photographer(app, '#e9e2d4', '#2f3340', 1.9, 26.2, -2.3, 'crouch');
-  photographer(app, '#3a3a3f', '#25262b', -1.3, 24.4, 0.4, 'sit');
-  photographer(app, '#7a5a44', '#2b2b2b', -2.6, 48.5, 2.6, 'stand');
-  photographer(app, '#c95b4f', '#2f3340', 2.4, -24, 0.3, 'crouch');
-  // 走路的人：骨骼动画，腿和手臂按步态摆动；推车的人手扶车把，车挂在他的 group 里
+  for (const [coat, pants, x, z, rotY, pose] of STILL) photographer(app, coat, pants, x, z, rotY, pose);
+  // 走路的人：骨骼动画，腿和手臂按步态摆动；推车的人手扶车把，车挂在他的 group 里。分道见文件开头的 LANE_E / LANE_W
   const walkers = [
-    { w: walker(app, { seed: 11, coat: '#2b2b30', pants: '#2b2b2b', bike: bike('#2f2f2f', true), phase: 0 }), x: 2.2, z: 52, dir: -1, speed: 0.55 },
-    { w: walker(app, { seed: 12, coat: '#c9b79a', pants: '#3b4a6b', bag: 'backpack', phase: 1.3 }), x: -0.5, z: 36, dir: 1, speed: 0.9 },
-    { w: walker(app, { seed: 13, coat: '#4b5563', pants: '#2e2e33', bag: 'backpack', phase: 2.1 }), x: 0.9, z: 64, dir: -1, speed: 0.85 },
-    { w: walker(app, { seed: 14, coat: '#e9e4da', pants: '#5a4a3a', phase: 0.7 }), x: 3.0, z: 18, dir: 1, speed: 0.75 },
-    { w: walker(app, { seed: 15, coat: '#f2c230', pants: '#2f3542', bag: 'backpack', phase: 2.9 }), x: -3.0, z: 72, dir: -1, speed: 1.0 },
-    { w: walker(app, { seed: 16, coat: '#6f8fb8', pants: '#2e2e33', bag: 'backpack', phase: 1.7 }), x: 1.4, z: -20, dir: 1, speed: 0.8 },
-    { w: walker(app, { seed: 17, coat: '#3a3a3f', pants: '#5a4a3a', phase: 0.4 }), x: -1.8, z: -48, dir: -1, speed: 0.95 },
+    // 南半边往东
+    { w: walker(app, { seed: 14, coat: '#e9e4da', pants: '#5a4a3a', phase: 0.7 }), x: LANE_S - 0.06, z: 51, dir: 1, speed: SPEED_S },
+    { w: walker(app, { seed: 16, coat: '#6f8fb8', pants: '#2e2e33', bag: 'backpack', phase: 1.7 }), x: LANE_S + 0.05, z: 4, dir: 1, speed: SPEED_S },
+    { w: walker(app, { seed: 18, coat: '#8a3b3b', pants: '#2b2b30', bag: 'backpack', phase: 2.4 }), x: LANE_S, z: -50, dir: 1, speed: SPEED_S },
+    // 北半边往东
+    { w: walker(app, { seed: 12, coat: '#c9b79a', pants: '#3b4a6b', bag: 'backpack', phase: 1.3 }), x: LANE_E - 0.03, z: 36, dir: 1, speed: SPEED_E },
+    { w: walker(app, { seed: 17, coat: '#3a3a3f', pants: '#5a4a3a', phase: 0.4 }), x: LANE_E - 0.11, z: -42, dir: 1, speed: SPEED_E },
+    // 北半边往西
+    { w: walker(app, { seed: 11, coat: '#2b2b30', pants: '#2b2b2b', bike: bike('#2f2f2f', true), phase: 0 }), x: LANE_W, z: 52, dir: -1, speed: SPEED_W },
+    { w: walker(app, { seed: 13, coat: '#4b5563', pants: '#2e2e33', bag: 'backpack', phase: 2.1 }), x: LANE_W + 0.07, z: 62, dir: -1, speed: SPEED_W },
+    { w: walker(app, { seed: 15, coat: '#f2c230', pants: '#2f3542', bag: 'backpack', phase: 2.9 }), x: LANE_W + 0.13, z: 24, dir: -1, speed: SPEED_W },
   ];
   const car = shuttle(app);
-  car.position.set(-2.5, GROUND_Y, 0);
+  car.position.set(SHUTTLE_X, GROUND_Y, 0);
   let carZ = 22;
   const ZMIN = ZA0 + 1.5, ZMAX = ZA1, ZSPAN = ZMAX - ZMIN;
   const wrapZ = (z) => ((z - ZMIN) % ZSPAN + ZSPAN) % ZSPAN + ZMIN;
@@ -340,7 +395,8 @@ export function build(app){
 // 飘落物的出生区域：集中在东段（机位和漫游都在这一段），雪下满整个巷子和两侧
 export const particles = {
   leaf(d, fresh){ d.p.set(rr(-5.8, 5.8), fresh ? rr(0.3, 13) : rr(10, 14), rr(-30, ZA1 - 1)); d.v = rr(0.55, 1.0); },
-  petal(d, fresh){ const s = R() < 0.5 ? -1 : 1; d.p.set(s * 6.4 + gauss() * 1.4, fresh ? rr(0.3, 4.5) : rr(3, 4.8), rr(68, ZA1)); d.v = rr(0.3, 0.6); },
+  // 玉兰花瓣：从两棵玉兰的树冠下飘出来，x 夹在 ±6.5 以内（particles.js 让花瓣横向漂 ±1.17 m，最远到 7.67，不进墙 7.69）
+  petal(d, fresh){ const [mx, mz] = MAGS[R() < 0.5 ? 0 : 1]; d.p.set(clamp(mx + gauss() * 1.4, -6.5, 6.5), fresh ? rr(0.3, 4.5) : rr(3, 4.8), clamp(mz + gauss() * 2.6, mz - 6, Math.min(mz + 6, ZA1))); d.v = rr(0.3, 0.6); },
   snow(d, fresh){ d.p.set(rr(-20, 20), fresh ? rr(0, 22) : rr(18, 24), rr(-70, Z1)); d.v = rr(0.8, 1.4); },
-  firefly(d){ const s = R() < 0.5 ? -1 : 1; d.home.set(s * (R() < 0.67 ? rr(5.0, 6.9) : rr(3.4, 5.4)), rr(0.6, 3.0), rr(-40, ZA1 - 1)); d.p.copy(d.home); },
+  firefly(d){ const s = R() < 0.5 ? -1 : 1; d.home.set(s * (R() < 0.67 ? rr(5.0, 6.7) : rr(3.4, 5.4)), rr(0.6, 3.0), rr(-40, ZA1 - 1)); d.p.copy(d.home); },
 };
