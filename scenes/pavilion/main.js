@@ -13,7 +13,7 @@ if (!TOD[td]){ state.tod = 'day'; press('data-tod', 'day'); }
 try {
   createApp({
     title: '漫画华科 · 亭子荷塘',
-    coords: '30.51°N 114.41°E',
+    coords: '30.5129°N 114.4106°E',
     groundY: GROUND_Y,
     home, spots, roam, roamPeriod, roamFov, roamMm,
     particles,

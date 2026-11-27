@@ -1,28 +1,39 @@
-// 亭子荷塘的全景视角、机位和漫游路线
-// 坐标：池塘在中间，亭子在南岸 (-6, 11)，汀步从亭子弯到北岸 (-5.8, -11)；东岸鹅卵石路 x 17.2–19.4，北岸砖路 z -16.6–-14.6
-// 太阳在 -z 一侧，所以都从北往南看（顺光）。全景镜头在北边，方位角约 -3（≈ -π），摆动范围不跨过 ±π
+// 镜湖西塘亭子的全景视角、机位和漫游路线（场景坐标 = OSM 真实坐标换算，rot 160°）
+// 亭子在 (6.2, 9.1)；汀步沿 OSM bridge 线通到北岸登岸处 (6.7, 31.0)；北岸鹅卵石路从登岸处往 -x（真实的东北偏东）延伸
+// 机位都在北岸，照实拍的站位：人站在北岸朝南偏东看亭子（场景里朝 -z 看），太阳也在这一侧，是逆光或侧逆光
 import * as THREE from 'three';
+import { PAV } from './layout.js';
 
-export const home = { pos: [-10, 26, -60], target: [-1, 1.5, 4], fov: 34, azimuth: [-3.08, -2.72] };
+export const home = { pos: [8, 78, 122], target: [-12, 0, -4], fov: 34, azimuth: [-0.32, 0.32] };
+
+// 镜头 cam 看着 target，再把视线往左转 deg 度（让主体落在画面右边三分之一）
+function aimLeft(cam, target, deg, dist = 22){
+  const fx = target[0] - cam[0], fz = target[2] - cam[2], l = Math.hypot(fx, fz), a = deg * Math.PI / 180;
+  const ux = fx / l, uz = fz / l, lx = uz, lz = -ux;   // 左手方向
+  return [cam[0] + (ux * Math.cos(a) + lx * Math.sin(a)) * dist, target[1], cam[2] + (uz * Math.cos(a) + lz * Math.sin(a)) * dist];
+}
+const PV = [PAV.x, 2.0, PAV.z];
+const CAM2 = [5.5, 0.95, 26.61];    // 北岸汀步登岸处往东 3 m 的岸边，镜头伸出岸边 0.6 m
 
 // mm：等效 35mm 画幅的焦距（nav.js 按屏幕比例换算视角）；pin：全景里机位按钮所在的点；near：贴近荷叶时调小近裁剪面
 export const spots = [
-  { id: '01', name: '北岸 · 雪中对称', look: [-6, 1.65, -12.9], at: [-6, 2.0, 10.5], mm: 26, pin: [-6, 4.6, -12.2],
-    tips: ['站在汀步登岸的石板上，正对亭子，1x 主摄平拿，亭子放在画面正中', '下雪天水面不结冰的时候最好：亭子、雪顶和倒影上下对称，汀步一路引到亭子跟前', '水平线放在画面中间偏下，左右的树和驳岸对称地框住两边；雪大时用慢一点的快门拍出雪丝'] },
-  { id: '02', name: '东岸 · 贴着荷叶', look: [13.6, 0.95, -4.6], at: [1.5, 1.6, 13.7], mm: 16, near: 0.1, pin: [13.6, 3.2, -4.6],
-    tips: ['Action 或手机 0.5x 超广角，自拍杆伸出岸边，镜头压到荷叶上方十几厘米', '荷叶占画面下半，亭子放在右边三分之一，左上角让岸边那棵斜着的大树探进来', '夏天七月荷花开得最满，早上光线斜，叶面一片片亮；秋天拍残荷也好看'] },
-  { id: '03', name: '北岸 · 树干之间', look: [-15.5, 1.5, -14.5], at: [-6, 2.8, 10.5], mm: 28, pin: [-15.5, 4.4, -14.5],
-    tips: ['站在北岸砖路上，从两棵刷白的树干中间看过去，亭子落在中景', '前景压一点积雪的灌木，头顶让光秃秃挂着雪的树枝探进画面', '冬天下雪后拍，树干、灌木、亭顶三层白，中间隔着一池深色的水'] },
+  { id: '01', name: '北岸 · 雪中对称', look: [4.0, 1.65, 30.6], at: PV, mm: 30, pin: [4.0, 5, 30.6],
+    tips: ['站在北岸汀步登岸处旁边，正对亭子，1x 主摄平拿，亭子放在画面正中', '下雪天：亭顶、汀步一片白，水面深色，亭子和倒影上下对称，汀步一路引到亭子跟前', '水平线放在画面中间偏下；雪大时快门放慢一点，拍出雪丝'] },
+  { id: '02', name: '北岸 · 贴着荷叶', look: CAM2, at: aimLeft(CAM2, PV, 22), mm: 16, near: 0.1, pin: [CAM2[0], 3.4, CAM2[2]],
+    tips: ['北岸汀步登岸处旁边的岸沿上，汀步在右下角；Action 或手机 0.5x 超广角，自拍杆伸出岸边，镜头压到荷叶上方十几厘米', '荷叶占画面下半，亭子放在右边三分之一，左边让鹅卵石路和路边那棵斜着的大树进画面', '夏天七月荷花开得最满；深秋上午蓝天白云、荷叶半黄半绿也好看'] },
+  { id: '03', name: '北岸西头 · 树干之间', look: [18.5, 1.5, 37.5], at: [PAV.x, 2.6, PAV.z], mm: 32, pin: [18.5, 4.6, 37.5],
+    tips: ['从登岸处沿北岸往西走十几米，站在路上，从两棵刷白的树干中间看过去，亭子落在中景', '前景压一点积雪的灌木，头顶让光秃秃挂着雪的树枝探进画面', '冬天下雪后拍，树干、灌木、亭顶三层白，中间隔着一池深色的水'] },
 ];
 
-// 漫游：沿北岸砖路从西往东走，再拐进东岸鹅卵石路往南，眼睛一直看着亭子
-export const roamPeriod = 60, roamFov = 50, roamMm = 24;
-const path = new THREE.CatmullRomCurve3([[-24, -15.6], [-12, -15.6], [0, -15.4], [10, -14.6], [16.2, -11.5], [18.3, -4], [18.3, 6], [18.3, 16]].map(([x, z]) => new THREE.Vector3(x, 1.65, z)));
-const PAV = new THREE.Vector3(-6, 2.2, 11), T0 = new THREE.Vector3();
+// 漫游：从北岸东头（醉晚路那边的台阶）沿鹅卵石路走到登岸处，再绕过池子西头，眼睛一直看着亭子
+export const roamPeriod = 90, roamFov = 50, roamMm = 24;
+const ROUTE = [[-69.18, -6.27], [6.69, 30.95], [19, 37], [27, 38], [34, 34], [39, 30], [39, 25], [35, 14]];
+const path = new THREE.CatmullRomCurve3(ROUTE.map(([x, z]) => new THREE.Vector3(x, 1.65, z)), false, 'centripetal');
+const PAVV = new THREE.Vector3(PAV.x, 2.2, PAV.z), T0 = new THREE.Vector3();
 export function roam(u, T, pos, look){
   path.getPointAt(u, pos);
-  pos.y += Math.sin(T * 1.6) * 0.03;
+  pos.y = 1.65 + Math.sin(T * 1.6) * 0.03;
   path.getTangentAt(u, T0);
-  look.copy(pos).addScaledVector(T0, 10).lerp(PAV, 0.6);
+  look.copy(pos).addScaledVector(T0, 10).lerp(PAVV, 0.6);
   look.y = 2.2;
 }

@@ -116,6 +116,7 @@ export function pond(app, { outline, rect, groundMat, wallMat, waterY = -0.5, de
           vec3 col = mix(uDeep, refl * band * mix(vec3(0.82, 0.92, 0.9), vec3(1.0), uNight * 0.5), mix(0.62, 0.92, fres));
           // 亮线：波峰处一条条横向的天光高光（硬边），夜里弱
           float streak = step(1.62, r + (vnoise(p * 0.6) - 0.5) * 0.6);
+          streak *= 1.0 - smoothstep(25.0, 55.0, distance(cameraPosition, vW));   // 只在近处画，远看不成一片白点
           col = mix(col, uSky * 1.08 + 0.04, streak * 0.4 * (1.0 - 0.8 * uNight));
           // 冰：离岸越近越早结冰，边缘加噪声；冰上的雪一块块的；冰的边缘一圈深色线
           float m = texture2D(tMask, (p - uBox.xy) / uBox.zw).r;
@@ -188,7 +189,7 @@ export function steppingStones(app, list, { top, bottom }){
 /* ---------- 荷 ---------- */
 // 荷叶：中间低、边缘高的浅碗，边缘有起伏
 function leafGeo(){
-  const R = 4, N = 24, pos = [], idx = [];
+  const R = 3, N = 18, pos = [], idx = [];
   pos.push(0, 0, 0);
   for (let j = 1; j <= R; j++){
     const r = j / R;
@@ -259,23 +260,23 @@ const LS = {
   spring: { cover: 0.42, grow: 0.5, rise: 0.0, flower: 0, bud: 0, pod: 0, brown: 0, droop: 0, dry: 0.35, green: '#9fcd5c' },
   summer: { cover: 1, grow: 1, rise: 1, flower: 1, bud: 1, pod: 0.35, brown: 0.02, droop: 0, dry: 0, green: '#4b9443' },
   autumn: { cover: 0.94, grow: 0.95, rise: 0.82, flower: 0, bud: 0, pod: 1, brown: 0.45, droop: 1, dry: 0.15, green: '#6c9a43' },
-  winter: { cover: 0, grow: 0.6, rise: 0, flower: 0, bud: 0, pod: 0.25, brown: 1, droop: 1, dry: 1, green: '#8a7350' },
+  winter: { cover: 0, grow: 0.6, rise: 0, flower: 0, bud: 0, pod: 0.12, brown: 1, droop: 1, dry: 1, green: '#8a7350' },
 };
 const KEYS = ['cover', 'grow', 'rise', 'flower', 'bud', 'pod', 'brown', 'droop', 'dry'];
 
-// spots：[{ x, z }]，每个点长一片叶子（立叶或浮叶），部分点另外长花、花苞、莲蓬或枯梗；waterY 水面高度
-export function lotus(app, spots, { waterY, seed = 4242 } = {}){
+// spots：[{ x, z, s? }]（s 是叶子大小倍数），每个点长一片叶子（立叶或浮叶），部分点另外长花、花苞、莲蓬或枯梗；waterY 水面高度；dryRate 冬天枯梗的比例
+export function lotus(app, spots, { waterY, seed = 4242, dryRate = 0.14 } = {}){
   const rnd = mulberry32(seed), lr = (a, b) => a + (b - a) * rnd();
   const { M, Q, P, S, E } = tmp;
   const items = spots.map((s) => {
     const raised = rnd() < 0.62;
     return {
       x: s.x, z: s.z, raised, rank: rnd(), rank2: rnd(), rank3: rnd(),
-      r: raised ? lr(0.28, 0.5) : lr(0.2, 0.34), h: raised ? lr(0.35, 1.15) : 0, yaw: rnd() * 6.283,
+      r: (raised ? lr(0.28, 0.5) : lr(0.2, 0.34)) * (s.s ?? 1), h: raised ? lr(0.35, 1.15) : 0, yaw: rnd() * 6.283,
       tilt: raised ? lr(0, 0.45) : lr(0, 0.05), tiltDir: rnd() * 6.283,
       lean: [lr(-0.12, 0.12), lr(-0.12, 0.12)],
       kind: (() => { const k = rnd(); return k < 0.075 ? 'flower' : k < 0.13 ? 'bud' : k < 0.24 ? 'pod' : 'none'; })(),
-      dry: rnd() < 0.14, dryH: lr(0.2, 0.7), dryBend: lr(0.9, 2.3), dryLen: lr(0.2, 0.45), dryYaw: rnd() * 6.283,
+      dry: rnd() < dryRate, dryH: lr(0.2, 0.7), dryBend: lr(0.9, 2.3), dryLen: lr(0.2, 0.45), dryYaw: rnd() * 6.283,
       v: lr(-1, 1),
     };
   });
@@ -293,7 +294,7 @@ export function lotus(app, spots, { waterY, seed = 4242 } = {}){
   const budI = new THREE.InstancedMesh(budGeo(), toon('#ef8fb0'), Math.max(1, nBud));
   const podI = new THREE.InstancedMesh(podGeo(), toon(0xffffff), Math.max(1, nPod));
   for (const m of [leafI, stalkI, flI, budI, podI]){
-    m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.castShadow = m !== stalkI; m.receiveShadow = true; m.frustumCulled = false;
+    m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.castShadow = m === flI || m === podI; m.receiveShadow = true; m.frustumCulled = false;   // 几千片荷叶不进阴影 pass，省一大半顶点
     app.world.add(m);
   }
   leafI.setColorAt(0, C('#ffffff')); stalkI.setColorAt(0, C('#ffffff')); podI.setColorAt(0, C('#ffffff'));
