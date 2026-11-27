@@ -437,6 +437,22 @@ function holdCamera(rig){
   }
 }
 function flatFeet(rig){ for (const f of FOOT){ syncAll(rig); orient(rig.bones[f], _I.identity()); } }
+// 撑伞：左手（+x 一侧）举在胸前握伞柄的点，单位是米、在人的 group 坐标里（不随身高缩放，伞的大小、位置对谁都一样；umbrella.js 照这个点装伞）。
+// 伞柄从这里斜到头顶正上方，在脸颊外侧前面约 15 cm 经过
+export const UMBRELLA_GRIP = [0.15, 1.17, 0.28];
+function holdUmbrella(rig){
+  syncAll(rig);
+  ik(rig, ARM[0], FORE[0], _T.set(...UMBRELLA_GRIP).divideScalar(rig.L.height), _pole.set(0.6, -0.35, -0.6));
+}
+// 坐椅子（chair）：髋关节高 CHAIR.hip（= 小腿长 + 脚踝高，大腿水平、小腿垂直、脚平放在 y = 0），屁股落在座面 CHAIR.seat 上（骨架坐标，乘身高是米）。
+// hold 'wheel' 时双手握身前的方向盘：轮心 CHAIR.wheel，半径 0.16，轮面法线朝前下方（转向柱沿法线往前下方伸 0.45 插进仪表台）
+const CHAIR_HIP = 0.075 + 0.395, WHEEL_B = 0.75, WHEEL_R = 0.16;
+export const CHAIR = {
+  hip: CHAIR_HIP,
+  seat: [0, CHAIR_HIP - 0.11, -0.02],
+  wheel: [0, CHAIR_HIP + 0.3, 0.4], wheelR: WHEEL_R, wheelTilt: WHEEL_B,
+  column: [0, -Math.sin(WHEEL_B), Math.cos(WHEEL_B)], columnLen: 0.45,
+};
 const POSES = {
   // 站着：手臂自然下垂、略向外，肘微弯；拿相机时双手举到眼前
   stand(rig, hold){
@@ -449,6 +465,7 @@ const POSES = {
       B[FORE[s]].rotation.set(-0.16, 0, 0);
     }
     if (hold === 'camera') holdCamera(rig);
+    else if (hold === 'umbrella') holdUmbrella(rig);
   },
   // 蹲着拍：脚掌着地，膝盖顶到胸前，上身前倾，头抬平，相机举到眼前
   crouch(rig, hold){
@@ -463,8 +480,9 @@ const POSES = {
     if (hold === 'camera') holdCamera(rig);
     else for (let s = 0; s < 2; s++){ syncAll(rig); const sg = s ? -1 : 1; ik(rig, ARM[s], FORE[s], _T.set(sg * 0.13, 0.6, 0.28), _pole.set(sg, -0.6, -0.3)); }
   },
-  // 坐在落叶里：屁股着地、身体略后仰，膝盖弓起，双手搭在膝上
+  // 坐在落叶里：屁股着地、身体略后仰，膝盖弓起，双手搭在膝上。hold 'wheel'（开车）时改用 chair 姿势：坐在座椅高度上握方向盘
   sit(rig, hold){
+    if (hold === 'wheel') return POSES.chair(rig, hold);
     const B = rig.bones;
     B[ROOT].position.set(0, 0.215, -0.12);
     B[ROOT].rotation.set(-0.3, 0, 0);
@@ -478,6 +496,32 @@ const POSES = {
       syncAll(rig);
       const sg = s ? -1 : 1, kn = _P.setFromMatrixPosition(rigM(B[SHIN[s]], _M));
       ik(rig, ARM[s], FORE[s], _T.set(kn.x + sg * 0.01, kn.y + 0.065, kn.z + 0.02), _pole.set(sg, -0.3, -0.6));
+    }
+  },
+  // 坐在椅子（长椅、车座）上：大腿水平、小腿垂直、脚平放在地上，上身坐直；双手放在大腿上，hold 'wheel' 时握方向盘（上身略前倾）
+  chair(rig, hold){
+    const B = rig.bones, J = rig.J, drive = hold === 'wheel';
+    B[ROOT].position.set(0, CHAIR_HIP + (J[ROOT].y - J[THIGH[0]].y), 0);
+    B[ROOT].rotation.set(-0.05, 0, 0);
+    B[SPINE].rotation.set(drive ? 0.1 : 0.03, 0, 0);
+    B[HEAD].rotation.set(drive ? -0.08 : 0.02, 0, 0);
+    syncAll(rig);
+    for (let s = 0; s < 2; s++){
+      const sg = s ? -1 : 1, hp = _P.setFromMatrixPosition(rigM(B[THIGH[s]], _M));
+      ik(rig, THIGH[s], SHIN[s], _T.set(hp.x + sg * 0.012, J[FOOT[s]].y, hp.z + rig.len[THIGH[s]] * 0.97), _pole.set(0, 1, 1));
+    }
+    flatFeet(rig);
+    for (let s = 0; s < 2; s++){
+      syncAll(rig);
+      const sg = s ? -1 : 1;
+      if (drive){
+        // 握在方向盘的十点和两点位置
+        const c = CHAIR.wheel, b = WHEEL_B, ux = WHEEL_R * 0.866, uy = WHEEL_R * 0.5;
+        ik(rig, ARM[s], FORE[s], _T.set(c[0] + sg * ux, c[1] + uy * Math.cos(b), c[2] + uy * Math.sin(b)), _pole.set(sg, -0.8, -0.2));
+      } else {
+        const kn = _P.setFromMatrixPosition(rigM(B[SHIN[s]], _M));
+        ik(rig, ARM[s], FORE[s], _T.set(kn.x * 0.9, kn.y + 0.075, kn.z - 0.12), _pole.set(sg, -0.3, -0.6));
+      }
     }
   },
 };
@@ -537,7 +581,8 @@ function skinMats(rig){
   return rig.bones.map((b, i) => rigM(b, new THREE.Matrix4()).multiply(_M.makeTranslation(-rig.J[i].x, -rig.J[i].y, -rig.J[i].z)));
 }
 
-// 只要几何（不进场景）：pose 为 stand | crouch | sit，hold 为 null | 'camera'。同样的外观和姿势共用一份
+// 只要几何（不进场景）：pose 为 stand | crouch | sit | chair，hold 为 null | 'camera' | 'umbrella'（只配 stand）| 'wheel'（配 chair 或 sit）。
+// 同样的外观和姿势共用一份
 export function figureGeometry(look, pose = 'stand', hold = null){
   const L = { ...look };
   if (pose !== 'stand'){ if (L.legs === 'skirt') L.legs = 'slim'; if (L.coatType === 'long') L.coatType = 'jacket'; }   // 蹲、坐时长裙和长大衣会穿模
@@ -550,6 +595,10 @@ export function figureGeometry(look, pose = 'stand', hold = null){
 
 // 静态的人：返回 Group（面朝 +z，脚底在 y = 0），由调用方摆放；不自动加进场景
 // opts 同 makeLook（seed、coat、pants、hair……）
+// chair 姿势：g.userData.seat 是屁股落在座面上的点（group 坐标，米），调用方把它对到椅面上；
+//   hold 'wheel' 时方向盘和转向柱也在这个 Group 里（g.userData.wheel = { center, end }：轮心和转向柱末端，group 坐标）
+const wheelMat = toon('#26292a');
+const wheelGeo = new THREE.TorusGeometry(WHEEL_R, 0.022, 6, 18), hubGeo = new THREE.CylinderGeometry(0.035, 0.035, 0.05, 8), columnGeo = new THREE.CylinderGeometry(0.022, 0.026, 1, 6);
 export function figure(app, opts = {}, pose = 'stand', hold = null){
   hook(app);
   const L = makeLook(opts);
@@ -558,6 +607,17 @@ export function figure(app, opts = {}, pose = 'stand', hold = null){
   m.scale.setScalar(L.height);
   const g = new THREE.Group(); g.add(m);
   g.userData.look = L;
+  const seated = pose === 'chair' || (pose === 'sit' && hold === 'wheel');
+  if (seated) g.userData.seat = V3(CHAIR.seat).multiplyScalar(L.height);
+  if (seated && hold === 'wheel'){
+    const c = V3(CHAIR.wheel), n = V3(CHAIR.column), e = c.clone().addScaledVector(n, CHAIR.columnLen);
+    const w = new THREE.Mesh(wheelGeo, wheelMat); w.position.copy(c); w.rotation.x = WHEEL_B;
+    const hub = new THREE.Mesh(hubGeo, wheelMat); hub.position.copy(c); hub.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), n);
+    const col = new THREE.Mesh(columnGeo, wheelMat); col.position.copy(c).add(e).multiplyScalar(0.5);
+    col.quaternion.copy(hub.quaternion); col.scale.set(1, CHAIR.columnLen, 1);
+    for (const o of [w, hub, col]){ o.castShadow = true; o.receiveShadow = true; m.add(o); }
+    g.userData.wheel = { center: c.multiplyScalar(L.height), end: e.multiplyScalar(L.height) };
+  }
   return g;
 }
 
@@ -568,10 +628,11 @@ const stepLen = (sp) => THREE.MathUtils.clamp(0.3 + 0.28 * sp, 0.36, 0.7);   // 
 // 着地的半个周期里身体匀速前进一步，大腿角按「脚踝不动」反算，脚不打滑；骨盆高度跟着支撑腿走（倒立摆：并腿时最高，叉开时最低）
 // 另外半个周期是摆动：屈膝抬脚，大腿从后往前缓动
 const KS = 0.06, RP = 0.03;   // 支撑腿的膝盖微屈；骨盆前倾（大腿角要扣掉它，否则支撑脚会随相位上下漂）
-function gait(rig, ph, sp, push, grip){
+// st 是步幅比例（1 正常走，越小步子越短，0 时双脚并拢），mh 是原地踏步的抬腿幅度（原地转身用，0–1）。st = 1、mh = 0 时就是正常走路
+function gait(rig, ph, sp, push, grip, st = 1, mh = 0){
   const B = rig.bones, J = rig.J, a = rig.len[THIGH[0]], b = rig.len[SHIN[0]], l = a + b;
-  const sA = Math.min(0.5, stepLen(sp) / (2 * l)), A = Math.asin(sA), off = KS * b / l;
-  const kmax = 0.65 + 0.3 * Math.min(sp, 1.2);
+  const sA = Math.min(0.5, stepLen(sp) / (2 * l)) * st, A = Math.asin(sA), off = KS * b / l;
+  const kmax = (0.65 + 0.3 * Math.min(sp, 1.2)) * st + 0.8 * mh, sway = Math.max(st, mh);
   let rootY = J[ROOT].y;
   for (let k = 0; k < 2; k++){
     const p = (ph + k * Math.PI) % (Math.PI * 2);
@@ -582,15 +643,15 @@ function gait(rig, ph, sp, push, grip){
       rootY = J[ROOT].y - (l - a * Math.cos(th) - b * Math.cos(th - kn));
     } else {
       const u = (p - Math.PI) / Math.PI;
-      th = -A + A * (1 - Math.cos(Math.PI * u)) + off;
+      th = -A + A * (1 - Math.cos(Math.PI * u)) + off + 0.45 * mh * Math.sin(Math.PI * u);   // 原地踏步时大腿往前抬
       kn = KS + kmax * Math.sin(Math.PI * Math.pow(u, 0.7));   // 屈膝在摆动前段最大
-      fw = Math.sin(Math.PI * u) * (0.22 * (1 - u) - 0.12 * u);   // 脚尖先朝下、落地前略翘
+      fw = Math.sin(Math.PI * u) * (0.22 * (1 - u) - 0.12 * u) * sway;   // 脚尖先朝下、落地前略翘
     }
     B[THIGH[k]].rotation.set(-th - RP, 0, 0);   // 大腿向前摆是绕 x 负转
     B[SHIN[k]].rotation.set(kn, 0, 0);
     B[FOOT[k]].rotation.set(th - kn + fw, 0, 0);   // 抵消骨盆、大腿和小腿的转角，脚掌放平
   }
-  const s = Math.sin(ph), c = Math.cos(ph);
+  const s = Math.sin(ph) * sway, c = Math.cos(ph) * st;
   B[ROOT].position.set(J[ROOT].x + 0.013 * s, rootY, J[ROOT].z);   // 重心移向支撑腿
   B[ROOT].rotation.set(RP, -0.09 * c, 0.025 * s);   // 迈出那侧的胯往前，摆动侧的胯略沉
   B[SPINE].rotation.set(0.02 + 0.02 * sp, 0.13 * c * (push >= 0 ? 0.4 : 1), -0.025 * s);   // 肩和胯反着扭
@@ -608,11 +669,16 @@ function gait(rig, ph, sp, push, grip){
   }
 }
 
-// 走路的人：一个蒙皮网格。返回 { group, mesh, look, step(dt, speed) }，group 已加进 app.world
-//   group 由调用方摆放（面朝 +z，脚底在 y = 0，可以整体缩放淡入淡出）；每帧调用 step(dt, speed) 推进步态，speed 是行进速度（米/秒）
-//   opts 同 makeLook，另加：phase 初始相位；speed 初始速度；
+// 走路的人：一个蒙皮网格。返回 { group, mesh, look, step(dt, speed, turn) }，group 已加进 app.world
+//   group 由调用方摆放（面朝 +z，脚底在 y = 0；淡入淡出用 props.js 的 setFade）；每帧调用 step(dt, speed, turn) 推进步态：
+//     speed 是这一帧 group 实际前进的速度（米/秒，按 group 的缩放折算前）。
+//       speed ≥ 0.35 时和原来一样（步长随速度变）；更慢时步频不再降、步子按比例缩短，起步、停步时速度渐变，脚都不打滑。
+//     停步：speed 给 0（group 不再前进），迈到一半的腿约 0.2 秒内收拢放下，双脚并拢站定（之后相位不再走）。
+//     原地转身：speed 给 0、turn 给这一帧的转身角速度（弧度/秒，group.rotation.y 由调用方转），腿原地踏小步，不前后滑；转完 turn 给 0 就站定
+//   opts 同 makeLook，另加：phase 初始相位；speed 初始速度（0 时一开始就站着）；
 //   bike：一辆 bike() 返回的车，挂进 group，人在车左侧（bikeSide = -1，车在人的右手边）或右侧（bikeSide = 1），
-//     靠车一侧的手扶车把，另一只手照常摆
+//     靠车一侧的手扶车把，另一只手照常摆；
+//   hold：'umbrella' 时左手举在胸前握伞柄（握的点见 UMBRELLA_GRIP，伞由 umbrella.js 挂进 group），右手照常摆
 export function walker(app, opts = {}){
   hook(app);
   const L = makeLook(opts);
@@ -634,21 +700,40 @@ export function walker(app, opts = {}){
   const grip = new THREE.Vector3();
   if (opts.bike){
     const side = opts.bikeSide ?? -1;
-    // bike()：车把横杆在车身局部 (0, 0.92, 0.4)，长 0.52。车放在人侧面 0.48 m、略靠后，近侧把手离人约 0.24 m
+    // bike()：车把横杆在车身局部 (0, 0.935, 0.4)，长 0.52。车放在人侧面 0.48 m、略靠后，近侧把手离人约 0.24 m
     opts.bike.position.set(side * 0.48, 0, -0.06);
     opts.bike.rotation.set(0, 0, 0);
     group.add(opts.bike);
     push = side > 0 ? 0 : 1;
-    grip.set(side * 0.245, 0.945, 0.335).divideScalar(L.height);   // 手心落在近侧把手上（换到骨架坐标）
+    grip.set(side * 0.245, 0.96, 0.335).divideScalar(L.height);   // 手心落在近侧把手上（换到骨架坐标）
+  } else if (opts.hold === 'umbrella'){
+    push = 0;
+    grip.set(...UMBRELLA_GRIP).divideScalar(L.height);
   }
   let ph = opts.phase ?? 0;
-  gait(rig, ph, opts.speed ?? 1, push, grip);
+  const V0 = 0.35;   // 比这慢时步频不再降，步子按比例缩短
+  const strideOf = (v) => Math.min(1, Math.max(0, v) / V0);
+  let st = strideOf(opts.speed ?? 1), mh = 0, still = st === 0;
+  gait(rig, ph, Math.max(opts.speed ?? 1, V0), push, grip, st, mh);
   app.world.add(group);
   return {
     group, mesh, look: L,
-    step(dt, speed = 1){
-      ph = (ph + Math.PI * speed * dt / stepLen(speed)) % (Math.PI * 2);
-      gait(rig, ph, speed, push, grip);
+    step(dt, speed = 1, turn = 0){
+      const v = Math.max(0, speed), turning = v < 0.05 && Math.abs(turn) > 0.1;
+      // 步幅跟着速度走（速度突变时 0.1 秒左右缓过去）；原地转身时抬腿踏步
+      const k = Math.min(1, dt * 12);
+      st += (strideOf(v) - st) * k;
+      mh += ((turning ? 1 : 0) - mh) * Math.min(1, dt * 8);
+      if (v < 0.02 && !turning && st < 0.004 && mh < 0.004){
+        // 站定：腿已经并拢，相位停住
+        if (!still){ st = 0; mh = 0; still = true; gait(rig, ph, V0, push, grip, 0, 0); }
+        return;
+      }
+      still = false;
+      const vs = Math.max(v, V0);
+      const rate = turning ? Math.PI * 1.6 : Math.PI * vs / stepLen(vs);   // 原地踏步每秒 1.6 步
+      ph = (ph + rate * dt) % (Math.PI * 2);
+      gait(rig, ph, vs, push, grip, st, mh);
     },
   };
 }

@@ -11,10 +11,22 @@ const { clamp, lerp } = THREE.MathUtils;
 /* ---------- 池子和水面 ----------
  * outline：池岸控制点 [[x, z], ...]（闭合，按 Catmull-Rom 平滑）；rect：[x0, x1, z0, z1] 地面范围
  * groundMat：地面材质（草地）；wallMat：驳岸立面；waterY：水面高度；depth：地面厚度（池底在 -depth）
- * iceHoles：[{ x, z, r }]，冬天水面上这些圆周围也结冰（汀步、台基） */
-export function pond(app, { outline, rect, groundMat, wallMat, waterY = -0.5, depth = 1.3, iceHoles = [] }){
+ * iceHoles：[{ x, z, r }]，冬天水面上这些圆周围也结冰（汀步、台基）
+ * maxSeg：平滑前先把控制点加密到每段不超过 maxSeg 米（缺省 4）。OSM 的池岸顶点很稀，几十米一条的直边
+ *   直接做 Catmull-Rom 会往外鼓好几米；加密以后平滑只磨圆拐角，岸线贴着原来的轮廓。已经加密过的输入不变。0 表示不加密 */
+export function densifyRing(poly, step = 4){
+  if (!(step > 0)) return poly;
+  return poly.flatMap((a, i) => {
+    const b = poly[(i + 1) % poly.length];
+    // 留一点余量：已经按 step 加密过的边（长度刚好 ≤ step，浮点误差可能多出一丝）不再切
+    const n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / step - 1e-6));
+    return Array.from({ length: n }, (_, k) => [a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n]);
+  });
+}
+export function pond(app, { outline, rect, groundMat, wallMat, waterY = -0.5, depth = 1.3, iceHoles = [], maxSeg = 4 }){
   hookSnow(app);
-  const curve = new THREE.CatmullRomCurve3(outline.map(([x, z]) => new THREE.Vector3(x, 0, z)), true, 'centripetal');
+  const ctrl = densifyRing(outline, maxSeg);
+  const curve = new THREE.CatmullRomCurve3(ctrl.map(([x, z]) => new THREE.Vector3(x, 0, z)), true, 'centripetal');
   const pts = curve.getSpacedPoints(180).slice(0, -1).map(v => new THREE.Vector2(v.x, v.z));
   // 形状坐标用 (x, -z)：转到 xz 平面后 y → -z
   const toShape = (list) => list.map(p => new THREE.Vector2(p.x, -p.y));

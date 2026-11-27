@@ -17,10 +17,10 @@ export const spots = [
 ];
 
 // 漫游：骑车沿启明路东半幅从南往北。骑在东半幅靠中线一侧（x≈1.2）：贴路缘骑的人（x 2.9）比镜头快，从右边超过去，不会穿过镜头；
-//   电瓶车在西半幅往南开
-export const roamPeriod = 50, roamFov = 50, roamMm = 20;
+//   电瓶车在西半幅往南开。骑到 z -30 为止（看向 z -42）：再往北，前面只剩一两对法桐，路在画面中间就断了，上面是一大片空天空
+export const roamPeriod = 45, roamFov = 50, roamMm = 20;
 export function roam(u, T, pos, look){
-  const z = 50 - u * 102;
+  const z = 50 - u * 80;
   pos.set(1.2 + Math.sin(z * 0.06) * 0.15, 1.55 + Math.sin(T * 2.4) * 0.02, z);
   look.set(1.0 + Math.sin((z - 8) * 0.05) * 0.8, 3.6, z - 12);
 }

@@ -75,8 +75,15 @@ function snowRidgeGeo(rTop, rBot, seg = 8){
   g.computeVertexNormals(); return g;
 }
 
-// trees: [{ kind: 'ginkgo' | 'mag' | 'ever', side, x, y, z, h, tilt }]，side 是树在巷子哪一侧（-1/1），枝条多数伸向另一侧
-export function plantTrees(app, trees){
+// trees: [{ kind: 'ginkgo' | 'mag' | 'ever', side, x, y, z, h, tilt, crown? }]，side 是树在巷子哪一侧（-1/1），枝条多数伸向另一侧
+//   crown：常绿树树冠的缩放（团块离树干的距离、团块半径、树冠离树顶的高度一起乘），缺省 1（冠幅约 3.5 m）
+// opts（都可选，不传时和原来完全一样，随机数的消耗也不变）：
+//   clampX：数字 c 表示树冠限制在 |x| ≤ c 以内，或 [xmin, xmax]。团块（连同叶片）外沿超出时把团块沿 x 往里收，
+//     离边界 clampSoft 米（缺省 0.5）以内开始软收（单调、不会叠成一个平面），枝条和小枝的末端也按同样的规则收回；只改位置，不调用随机数
+//   fit(p, r, t)：每个团块再调一次，p 是团块中心（THREE.Vector3，可以直接改），r 是团块含叶片的外沿半径，t 是所属的树。
+//     比如只在某段高度、某段 z 里避开阳台：(p, r) => { if (p.y > 9 && p.z > 60) p.x = Math.min(p.x, 6.3 - r); }
+//   everRefH：给了以后，没写 crown 的常绿树按 h / everRefH 缩放树冠（矮的树冠小）
+export function plantTrees(app, trees, { clampX = null, clampSoft = 0.5, fit = null, everRefH = 0 } = {}){
   const { world } = app;
   const { M, Q, P, S, E } = tmp;
   const trunkGeo = new THREE.CylinderGeometry(0.13, 0.26, 1, 8); trunkGeo.translate(0, 0.5, 0);
@@ -128,10 +135,11 @@ export function plantTrees(app, trees){
         blobs.push({ kind: 'ginkgo', p: c, s: new THREE.Vector3(rad, rad * 0.8, rad), v: rr(-1, 1), rot: R() * 6 });
       }
     } else if (t.kind === 'ever'){
+      const k = t.crown ?? (everRefH > 0 ? t.h / everRefH : 1);
       for (let j = 0; j < 11; j++){
-        const a = j * 2.39996, d = j === 0 ? 0 : rr(0.8, 1.9);
-        const rad = rr(1.1, 1.6);
-        blobs.push({ kind: 'ever', p: new THREE.Vector3(t.x + Math.cos(a) * d, t.y + t.h + 0.8 + rr(-0.6, 1.6), t.z + Math.sin(a) * d), s: new THREE.Vector3(rad, rad * 0.85, rad), v: rr(-1, 1), rot: R() * 6 });
+        const a = j * 2.39996, d = (j === 0 ? 0 : rr(0.8, 1.9)) * k;
+        const rad = rr(1.1, 1.6) * k;
+        blobs.push({ kind: 'ever', p: new THREE.Vector3(t.x + Math.cos(a) * d, t.y + t.h + (0.8 + rr(-0.6, 1.6)) * k, t.z + Math.sin(a) * d), s: new THREE.Vector3(rad, rad * 0.85, rad), v: rr(-1, 1), rot: R() * 6 });
       }
     } else {
       for (let j = 0; j < 5; j++){
@@ -146,6 +154,25 @@ export function plantTrees(app, trees){
     }
     for (let k = b0; k < blobs.length; k++) blobs[k].ti = i;
   });
+
+  // 外侧限制：软收。点 x（含外沿半径 r）离边界不到 SOFT 时开始往里收，最远收到正好贴着边界
+  const [cx0, cx1] = clampX == null ? [-Infinity, Infinity] : Array.isArray(clampX) ? clampX : [-clampX, clampX];
+  const SOFT = Math.max(0.01, clampSoft);
+  const softHi = (e) => e <= cx1 - SOFT ? e : cx1 - SOFT * Math.exp(-(e - (cx1 - SOFT)) / SOFT);
+  const softLo = (e) => e >= cx0 + SOFT ? e : cx0 + SOFT * Math.exp((e - (cx0 + SOFT)) / SOFT);
+  const fitX = (x, r) => { let y = softHi(x + r) - r; y = softLo(y - r) + r; return y; };
+  if (clampX != null){
+    // 枝条、小枝：起点在树干或枝条上，末端收回来，长度和方向跟着变
+    for (const b of [...limbs, ...twigs]){
+      const r0 = b.p.x, r1 = fitX(r0, 0.08);
+      const end = b.p.clone().addScaledVector(b.dir, b.len);
+      const e1 = fitX(end.x, 0.08);
+      if (r1 === r0 && e1 === end.x) continue;
+      b.p.x = r1; end.x = e1;
+      const d = end.sub(b.p); b.len = d.length(); b.dir = d.divideScalar(b.len);
+      b.q = new THREE.Quaternion().setFromUnitVectors(UP, b.dir);
+    }
+  }
   const branchMat = toon('#4e3b2f'); snowPatch(branchMat);
   const limbI = new THREE.InstancedMesh(limbGeo, branchMat, limbs.length);
   limbs.forEach((b, i) => { M.compose(b.p, b.q, S.set(b.r, b.len, b.r)); limbI.setMatrixAt(i, M); });
@@ -201,6 +228,16 @@ export function plantTrees(app, trees){
     own.sort((a, b) => b.cutScore - a.cutScore);
     for (let k = 0; k < Math.round(own.length * CUT); k++) own[k].cut = true;
   });
+
+  // 外侧限制：开天窗按原来的位置算完以后再收团块（哪些团块被去掉不变，只是挪位置）
+  if (clampX != null || fit){
+    for (const b of blobs){
+      // 外沿半径：银杏云团起伏约 +12%、夏天放大到 1.06 倍，外面还贴一层叶片（约 0.27 m）；玉兰、常绿树是普通二十面体
+      const r = b.kind === 'ginkgo' ? Math.max(b.s.x, b.s.z) * 1.2 + 0.27 : Math.max(b.s.x, b.s.z) * 1.06;
+      if (clampX != null) b.p.x = fitX(b.p.x, r);
+      if (fit) fit(b.p, r, trees[b.ti]);
+    }
+  }
 
   // 银杏：云团 + 叶片两层
   const ZV = new THREE.Vector3(0, 0, 1);

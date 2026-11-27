@@ -9,8 +9,8 @@ import { building, addCollider } from '../../engine/building.js';
 import { plantPlanes, planeLeafCarpet, planeLeafFall } from '../../engine/plane.js';
 import { plantCamphors } from '../../engine/camphor.js';
 import { rider } from '../../engine/rider.js';
-import { lanternLamp, scooter, bike, photographer, shuttle, addLampPools } from '../../engine/props.js';
-import { walker, figure } from '../../engine/people.js';
+import { lanternLamp, scooter, bike, photographer, shuttle, addLampPools, zLoop, setFade } from '../../engine/props.js';
+import { walker } from '../../engine/people.js';
 import osm from './osm.json';
 
 export const GROUND_Y = 0.12;
@@ -122,6 +122,12 @@ export function build(app){
   const { world } = app;
   const { M, Q, P, S } = tmp;
   const LEN = Z1 - Z0;
+  // 自由视角里的实心小物件（树干、路灯、停着的车、拍照的人）：盒顶能站（top 缺省为真）。
+  // 只挡不站（top: false）的话，从上面按 Q 降下来会沉进盒子里：圆心在盒子里时要推出 0.6 m 以上才出得去，引擎算「走不过去」，
+  // 人就卡在树干里、电动车堆里（眼睛在 0.62 m，四面都走不动，只能再飞上去）。能站时落在盒顶上，走下来眼高缓动回到地面。
+  // 盒顶至少比人行道高 1.19 m（盒顶 + 0.5 = 1.81，比人眼 1.72 高），走路时迈不上去，只会被挡住；
+  // 又比 1.2 m 低一点：从车顶上走下来算「迈下台阶」，眼高缓动落回地面，不会悬在半空（引擎台阶差 ≥ 1.2 m 时不缓动）
+  const solid = (o) => addCollider(app, { ...o, y1: Math.max(o.y1, GROUND_Y + 1.19) });
 
   /* ---------- 底座和草地 ---------- */
   const base = mesh(new THREE.BoxGeometry(X1 - X0 + 0.6, 3.2, LEN + 0.6), toon('#8d5d3d'), false, true);
@@ -214,7 +220,14 @@ export function build(app){
     const r = feat('w103487623').rings[0];
     const xs = r.map(p => p[0]), zs = r.map(p => p[1]);
     const x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
+    const n0 = app.colliders ? app.colliders.length : 0;
     building(app, { x: (x0 + x1) / 2, z: (z0 + z1) / 2, len: x1 - x0, depth: z1 - z0, floors: 6, face: -1, wall: '#efeee9', seed: 401, rotY: Math.PI / 2, back: true });
+    // 自由视角：building() 把南北两面挑出的阳台、空调包成一层只挡不站的外壳（二楼起，外伸 1.25 m）。人站在外壳底下按 E 升起来时，
+    // 引擎只退回水平位移、竖直照样升，会钻进外壳里四面都走不出去；从楼顶上方按 Q 降进外壳也一样。
+    // 这里在外壳同样的平面范围里从地面立一个能站的盒子，顶和外壳顶齐平：地面上走到离墙 1.25 m 就被挡住，钻不到阳台底下，
+    // 也就不会从下面升进去；从上面降下来落在外壳顶上，不会沉进去
+    const shell = app.colliders.slice(n0).find(o => o.top === false && o.hx > 5);
+    if (shell) app.colliders.push({ ...shell, y0: -Infinity, top: true });
   }
 
   /* ---------- 法桐：启明路两边一对对种（株距 7 m 按实拍估）；路口和小路口不种 ---------- */
@@ -232,8 +245,22 @@ export function build(app){
   // （参数写死、不取全局随机数，后面的布局不跟着变；离两个路口的边各 ≥1.7 m）
   { const t = { x: TREE_X + 0.04, y: GROUND_Y, z: 13.5, h: 17.4, side: 1, r: 6.0, rz: 5.1, reach: 2.45, clipX: 0.7, seed: 693 };
     trees.push(t); pits.push([t.x, t.z]); }
-  plantPlanes(app, trees);
-  for (const t of trees) addCollider(app, { x: t.x, z: t.z, hx: 0.4, hz: 0.4, y1: 4, top: false });   // 自由视角：树干
+  const wood = plantPlanes(app, trees);
+  // 自由视角：树干的碰撞盒。分叉处（约 3–4 m）往上还有几根近乎竖直的主枝一直长到 6–8 m，盒顶只到分叉的话，
+  // 降落在盒顶上时镜头会在主枝里面，在 4–7 m 高度平飞也会穿过去。所以盒顶取「人站上盒顶时身子会碰到的那一圈（离树干中心
+  // 0.4 + 0.4 + 0.15 m 以内）里木头的最高点」：落下来眼睛在所有枝干之上，平飞时被挡住
+  const reachW = 0.95;
+  for (const t of trees){
+    let top = GROUND_Y + 4;
+    for (const s of (wood && wood.segs) || []){
+      if (Math.abs(s.p.x - t.x) > 12 || Math.abs(s.p.z - t.z) > 12) continue;
+      for (let u = 0; u <= 1.0001; u += 0.05){
+        const L = s.len * u, x = s.p.x + s.dir.x * L, z = s.p.z + s.dir.z * L, y = s.p.y + s.dir.y * L + s.r;
+        if (y > top && Math.abs(x - t.x) < reachW + s.r && Math.abs(z - t.z) < reachW + s.r) top = y;
+      }
+    }
+    solid({ x: t.x, z: t.z, hx: 0.4, hz: 0.4, y1: top });
+  }
   const pitI = new THREE.InstancedMesh(new THREE.BoxGeometry(1.5, 0.04, 1.5), pitMat, pits.length);
   pits.forEach(([x, z], i) => { M.compose(P.set(x, GROUND_Y + 0.005, z), Q.identity(), S.set(1, 1, 1)); pitI.setMatrixAt(i, M); });
   pitI.receiveShadow = true; world.add(pitI);
@@ -274,16 +301,16 @@ export function build(app){
   }
   for (const [x, z] of [[-30, -20], [-24, -36], [-33, -50], [17, -30], [20, -12]]) cams.push({ x: x + crr(-1, 1), y: 0, z: z + crr(-1, 1), h: crr(9, 11), r: crr(3.4, 4.2), seed: 760 + cams.length });
   plantCamphors(app, cams);
-  for (const t of cams) addCollider(app, { x: t.x, z: t.z, hx: 0.4, hz: 0.4, y1: 3, top: false });
+  for (const t of cams) solid({ x: t.x, z: t.z, hx: 0.4, hz: 0.4, y1: 3 });
 
   /* ---------- 路灯、树下的电动车和单车（按实拍补） ---------- */
-  const LAMP_E = [-50, -29, -8, 13, 34], LAMP_W = [-40, -19, 2, 23, 47];
+  // 路东 10、路西 19 两盏避开 02 机位的视线：原来放在 13、23 时，从 02 看过去灯头正好藏在 24、31 那两棵法桐分叉处往路中间伸的
+  // 主枝后面，夜里只剩一圈光晕浮在树干边上
+  const LAMP_E = [-50, -29, -8, 10, 34], LAMP_W = [-40, -19, 2, 19, 47];
   const lamps = [...LAMP_E.map(z => [WALK_E[1] - 0.35, z, -1.6]), ...LAMP_W.map(z => [WALK_W[0] + 0.35, z, 1.6])];
   for (const [x, z, o] of lamps){
-    const g = lanternLamp(app, x, z, { lightOffset: [o, 0] });
-    // 夜里灯头的光晕：引擎默认直径 1.8 m，灯杆被法桐树干挡住时只剩一个大光盘浮在树冠高度，这里缩到和灯头相称
-    for (const c of g.children) if (c.isSprite) c.scale.setScalar(1.1);
-    addCollider(app, { x, z, hx: 0.25, hz: 0.25, y1: 4.4, top: false });
+    lanternLamp(app, x, z, { lightOffset: [o, 0] });
+    solid({ x, z, hx: 0.25, hz: 0.25, y1: 4.4 });
   }
   const scooterCols = ['#ece9e2', '#2b2b2b', '#9cc3d9', '#ece9e2', '#e8a3b5', '#8a8f96', '#d94f45', '#f08a24', '#3a3f4a'];
   let k = 0;
@@ -297,24 +324,28 @@ export function build(app){
     if (R() < 0.2){ z += rr(0.8, 2.5); continue; }
     const isBike = R() < 0.2;
     const v = isBike ? bike(['#2f2f2f', '#f2c230', '#3f7cc8'][k % 3], true) : scooter(scooterCols[k % scooterCols.length]);
-    // 引擎里车轮最低点比 y=0 低一点（电动车 3 cm、自行车 1.5 cm），抬起来让轮子正好落在人行道上
-    v.position.set(rr(6.4, 6.8), GROUND_Y + (isBike ? 0.015 : 0.03), z);
+    v.position.set(rr(6.4, 6.8), GROUND_Y, z);
     v.rotation.y = -Math.PI / 2 + rr(-0.2, 0.2);
     world.add(v); k++;
-    v.updateMatrixWorld(true); vbox.setFromObject(v);
-    addCollider(app, { x: (vbox.min.x + vbox.max.x) / 2, z: (vbox.min.z + vbox.max.z) / 2, hx: (vbox.max.x - vbox.min.x) / 2, hz: (vbox.max.z - vbox.min.z) / 2, y1: vbox.max.y, top: false });
+    // 碰撞盒跟着车转（车身坐标里的包围盒），不用转过以后的轴对齐包围盒（那样四角各多出一块），盒顶就是车顶
+    const ry = v.rotation.y;
+    v.rotation.y = 0; v.updateMatrixWorld(true); vbox.setFromObject(v); v.rotation.y = ry;
+    solid({ x: v.position.x, z: v.position.z, rotY: ry, lx: (vbox.min.x + vbox.max.x) / 2 - v.position.x, lz: (vbox.min.z + vbox.max.z) / 2 - v.position.z,
+      hx: (vbox.max.x - vbox.min.x) / 2, hz: (vbox.max.z - vbox.min.z) / 2, y1: vbox.max.y });
   }
 
   /* ---------- 人：骑车的、走路的、树下拍照的 ---------- */
   // 拍照的两个人都在法桐线上、两个树池中间：不挡行人走的那条带，离树干、电动车都有空
   const ph1 = photographer(app, '#2c2c30', '#3b3f4a', -5.2, -14.5, 0.6, 'stand');
   const ph2 = photographer(app, '#e9e2d4', '#2f3340', 5.0, 27.8, -2.6, 'crouch');
-  for (const p of [ph1, ph2]) addCollider(app, { x: p.position.x, z: p.position.z, hx: 0.3, hz: 0.3, y1: 1.7, top: false });
+  for (const p of [ph1, ph2]){ p.updateMatrixWorld(true); solid({ x: p.position.x, z: p.position.z, hx: 0.3, hz: 0.3, y1: vbox.setFromObject(p).max.y }); }
   // 分道走，谁也不穿过谁：
   //   路东半幅（往北，-z）：两个骑车人贴着路缘骑（x 2.9），车速一样，永远追不上；漫游镜头在他们左边（x≈1.2），只会被从旁边超过
-  //   路西半幅（往南，+z）：电瓶车走车道中间（x -1.3，车身 -2.16 到 -0.44），两个骑车人贴路缘（x -2.9），从电瓶车左边隔 0.4 m 超过去
+  //   路西半幅（往南，+z）：电瓶车靠路缘开（x -2.0，车身 -2.88 到 -1.12），两个骑车人也贴路缘（x -2.9），和电瓶车同速，
+  //     一个在车前 11 m、一个在车后 27 m，永远追不上、不会并排。车身离路中线 1.1 m：01 机位（x 0.3，眼高 1.5）仰拍时
+  //     车顶（2.36 m）在 13mm 画面的视角之外，02 机位（x 0）车擦身过去时也早出了画面，不会在淡出区里变半透明
   //   行人：路东走路缘和树池之间那条 0.7 m 宽的人行带（x 3.98），路西走树池和路灯之间的外侧（x -6.5）；同一条带上同向同速
-  const RIDE_Y = 0.08 + 0.015;   // 自行车车轮最低点比 y=0 低 1.5 cm
+  const RIDE_Y = 0.08;   // 路面高度（自行车车轮最低点就在车身 y = 0）
   const riders = [
     { g: rider(app, '#e9eef5', '#2f3542', '#f2c230'), x: 2.9, z: 20, dir: -1, speed: 3.8, ph: 0 },
     { g: rider(app, '#f2d4dc', '#3b4a6b', '#3f7cc8'), x: 2.9, z: -40, dir: -1, speed: 3.8, ph: 2.1 },
@@ -327,37 +358,27 @@ export function build(app){
     { w: walker(app, { seed: 33, coat: '#e9e4da', pants: '#5a4a3a', phase: 1.1 }), x: -6.5, z: 30, dir: -1, speed: 0.85 },
     { w: walker(app, { seed: 34, coat: '#2f5d8c', pants: '#2f3542', bag: 'backpack', phase: 2.6 }), x: -6.5, z: -23.5, dir: -1, speed: 0.85 },
   ];
-  const car = shuttle(app);
-  car.position.set(-1.3, 0.08, 0);
-  // 引擎的电瓶车只有车身、座椅和顶棚，没人开：前排左边（车头朝 +z，左手是 +x）补一个司机和方向盘。
-  // 这辆车的座面在 1.27、顶棚底在 1.94，按真人坐上去头会顶穿顶棚，所以司机缩到 0.85、屁股落在车厢地板（白边顶 0.99）上，下半身埋在座椅里
-  {
-    const drv = figure(app, { seed: 41, coat: '#3f6f9a', pants: '#2b2b30' }, 'sit');
-    drv.scale.setScalar(0.85); drv.position.set(0.33, 0.99, 0.5); car.add(drv);
-    const wheelMat = toon('#26292a');
-    const wh = mesh(new THREE.TorusGeometry(0.16, 0.022, 6, 16), wheelMat, true, false);
-    wh.position.set(0.33, 1.5, 1.02); wh.rotation.x = -0.5; car.add(wh);
-    const col = mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.62, 6), wheelMat, true, false);
-    col.position.set(0.33, 1.23, 1.12); col.rotation.x = -0.45; car.add(col);
-  }
-  let carZ = -10;
-  const ZMIN = Z0 + 2, ZMAX = Z1 - 1, ZSPAN = ZMAX - ZMIN;
-  const wrapZ = (z) => ((z - ZMIN) % ZSPAN + ZSPAN) % ZSPAN + ZMIN;
-  const edgeFade = (z) => THREE.MathUtils.clamp(Math.min(z - ZMIN, ZMAX - z) / 2.5, 0, 1);
+  const car = shuttle(app);   // 引擎的电瓶车自带握方向盘的司机（前排左座）
+  car.position.set(-2.0, 0.08, 0);
+  const CAR_V = 3.5;   // 和路西骑车的人同速
+  // 起点在 01 机位（z -7.5）南边、往南开：02 和漫游开场时车在前方 35–50 m 的隧道里
+  let carZ = -3;
+  // 人和车走到底座南北两头 3 m 里淡出（透明度，不缩放），淡完从另一头淡入
+  const loop = zLoop(Z0 + 2, Z1 - 1);
   app.onUpdate((dt, T) => {
-    carZ = wrapZ(carZ + dt * 2.4);
-    car.position.z = carZ; car.rotation.y = 0; car.scale.setScalar(Math.max(edgeFade(carZ), 0.001));
+    carZ = loop.wrap(carZ + dt * CAR_V);
+    car.position.z = carZ; car.rotation.y = 0; setFade(car, loop.alpha(carZ));
     for (const w of riders){
-      w.z = wrapZ(w.z + w.dir * w.speed * dt);
-      w.g.position.set(w.x, RIDE_Y, w.z); w.g.rotation.y = w.dir > 0 ? 0 : Math.PI; w.g.scale.setScalar(Math.max(edgeFade(w.z), 0.001));
+      w.z = loop.wrap(w.z + w.dir * w.speed * dt);
+      w.g.position.set(w.x, RIDE_Y, w.z); w.g.rotation.y = w.dir > 0 ? 0 : Math.PI; setFade(w.g, loop.alpha(w.z));
       // 蹬车：车轮半径 0.34 m，齿比约 2.5，曲柄角速度 = 车速 / 0.34 / 2.5
       w.g.pedal(T * w.speed / 0.85 + w.ph);
     }
     for (const w of walkers){
-      w.z = wrapZ(w.z + w.dir * w.speed * dt);
+      w.z = loop.wrap(w.z + w.dir * w.speed * dt);
       const g = w.w.group;
       g.position.set(w.x, groundAt(w.x, w.z), w.z); g.rotation.y = w.dir > 0 ? 0 : Math.PI;
-      g.scale.setScalar(Math.max(edgeFade(w.z), 0.001));
+      setFade(g, loop.alpha(w.z));
       w.w.step(dt, w.speed);
     }
   });

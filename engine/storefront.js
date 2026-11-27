@@ -7,6 +7,7 @@ import { THREE, C, mulberry32, toon, canvasTex, glowTex } from './ctx.js';
 import { SNOW } from './season.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { addReflector } from './wet.js';
+import { addCollider } from './building.js';
 
 /* ---------- 合并：零件变换后写顶点色（和额外属性），最后合成一个几何 ---------- */
 const _M = new THREE.Matrix4(), _L = new THREE.Matrix4(), _Q = new THREE.Quaternion(), _E = new THREE.Euler(), _P = new THREE.Vector3(), _S = new THREE.Vector3(), _C = new THREE.Color();
@@ -262,6 +263,64 @@ export function ringEdges(ring){
   });
 }
 
+// 自由视角：按楼的轮廓登记碰撞（building.js 的 addCollider）和能站的楼顶（app.addSurface）。ring 首尾可以重复
+//   墙：每条边沿墙内侧一块 2T 厚、和楼一样高的盒子，外表面正好在轮廓上，斜边、斜端也贴得上；凹角处两头各多伸 T，把角补严
+//   楼顶：轮廓在主方向（最长边）上切成 cell 米的格子，整个落在轮廓里的格子逐行并成矩形，登记成能站的盒子（只会往里收，不会伸出轮廓）；
+//     斜着的端头切不满的三角，再用一块 walk: true 的楼顶地表（y = h，按轮廓精确判断）补上：从楼顶往下降不会掉进楼里，雪也落在楼顶上
+//   返回 { walls, roofs, surface }
+export function prismColliders(app, ring, h, { T = 0.15, cell = 1 } = {}){
+  const pts = ring.length > 1 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1] ? ring.slice(0, -1) : ring;
+  const E = ringEdges(pts).filter(e => e.len > 0.05);
+  if (E.length < 3) return { walls: 0, roofs: 0, surface: null };
+  const inPoly = (x, z, P) => {
+    let c = false;
+    for (let i = 0, j = P.length - 1; i < P.length; j = i++){ const [xi, zi] = P[i], [xj, zj] = P[j]; if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c; }
+    return c;
+  };
+  // 墙。顶点凹不凹：下一条边朝楼里拐是凸角（e1.dir · 朝里的法线 > 0），朝外拐是凹角
+  const reflex = (e0, e1) => -(e1.dir[0] * e0.n[0] + e1.dir[1] * e0.n[1]) < -1e-3;
+  E.forEach((e, i) => {
+    const ext0 = reflex(E[(i + E.length - 1) % E.length], e) ? T : 0, ext1 = reflex(e, E[(i + 1) % E.length]) ? T : 0;
+    const u = (ext1 - ext0) / 2;   // 两头伸出去的不一样长：中心沿边挪一点
+    addCollider(app, { x: e.mid[0] - e.n[0] * T + e.dir[0] * u, z: e.mid[1] - e.n[1] * T + e.dir[1] * u, rotY: Math.atan2(e.dir[0], e.dir[1]), hx: T, hz: e.len / 2 + (ext0 + ext1) / 2, y1: h });
+  });
+  // 楼顶的矩形：局部 z 顺着最长边
+  const L = E.reduce((a, b) => b.len > a.len ? b : a);
+  const rotY = Math.atan2(L.dir[0], L.dir[1]), c = Math.cos(rotY), s = Math.sin(rotY);
+  const loc = pts.map(([x, z]) => [c * x - s * z, s * x + c * z]);   // 世界 → 局部（和 addCollider 的 rotY 约定一致）
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (const [x, z] of loc){ x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
+  const nx = Math.max(1, Math.floor((x1 - x0) / cell)), nz = Math.max(1, Math.floor((z1 - z0) / cell));
+  const cx = (x1 - x0) / nx, cz = (z1 - z0) / nz;
+  const full = (i, j) => {   // 格子 3×3 个采样点都在轮廓里、格子里没有轮廓的顶点
+    const ax = x0 + i * cx, az = z0 + j * cz;
+    for (let a = 0; a <= 2; a++) for (let b = 0; b <= 2; b++) if (!inPoly(ax + cx * a / 2, az + cz * b / 2, loc)) return false;
+    return !loc.some(([x, z]) => x > ax + 1e-6 && x < ax + cx - 1e-6 && z > az + 1e-6 && z < az + cz - 1e-6);
+  };
+  const rects = [], open = new Map();
+  for (let j = 0; j < nz; j++){
+    const seen = new Set();
+    for (let i = 0; i < nx;){
+      if (!full(i, j)){ i++; continue; }
+      let k = i; while (k < nx && full(k, j)) k++;
+      const key = i + ',' + k; seen.add(key);
+      const o = open.get(key); if (o) o.j1 = j + 1; else open.set(key, { i0: i, i1: k, j0: j, j1: j + 1 });
+      i = k;
+    }
+    for (const [key, o] of open) if (!seen.has(key)){ rects.push(o); open.delete(key); }
+  }
+  rects.push(...open.values());
+  for (const r of rects){
+    const lx = x0 + (r.i0 + r.i1) / 2 * cx, lz = z0 + (r.j0 + r.j1) / 2 * cz;
+    addCollider(app, { x: c * lx + s * lz, z: -s * lx + c * lz, rotY, hx: (r.i1 - r.i0) * cx / 2, hz: (r.j1 - r.j0) * cz / 2, y1: h });
+  }
+  // 楼顶地表
+  let bx0 = Infinity, bx1 = -Infinity, bz0 = Infinity, bz1 = -Infinity;
+  for (const [x, z] of pts){ bx0 = Math.min(bx0, x); bx1 = Math.max(bx1, x); bz0 = Math.min(bz0, z); bz1 = Math.max(bz1, z); }
+  const surface = app.addSurface ? app.addSurface({ name: 'roof', y: h, walk: true, box: [bx0, bx1, bz0, bz1], inside: (x, z) => inPoly(x, z, pts) }) : null;
+  return { walls: E.length, roofs: rects.length, surface };
+}
+
 export function createStreet(app){
   const body = new Batch(), glass = new Batch(), signs = new Batch(), upper = new Batch({ aLit: 0 });
   // 店内画面每米约 40–52 像素；照真实轮廓摆的街店多、窗带长，图集给高一点
@@ -345,7 +404,9 @@ export function createStreet(app){
     },
     // 按真实轮廓拉起一栋楼：ring 是地面轮廓 [[x, z], ...]，h 是高度；顶上一圈压顶、一层屋面
     // windows：给了就在每条长于 minLen 米的边上开窗（{ y0, rows, rowH, bay, w, h, lit, minLen, skip: [边的序号] }）
-    prism(ring, h, { wall = '#e8e2d6', roof = '#8e8a85', cornice = '#d9d3c6', windows = null } = {}){
+    // collide：缺省为真，自由视角穿不过墙、楼顶能站（见 prismColliders）；场景自己登记碰撞时传 false
+    prism(ring, h, { wall = '#e8e2d6', roof = '#8e8a85', cornice = '#d9d3c6', windows = null, collide = true } = {}){
+      if (collide) prismColliders(app, ring, h);
       const shape = new THREE.Shape(ring.map(([x, z]) => new THREE.Vector2(x, -z)));
       const g = new THREE.ExtrudeGeometry(shape, { depth: h, bevelEnabled: false });
       g.rotateX(-Math.PI / 2);

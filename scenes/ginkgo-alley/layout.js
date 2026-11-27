@@ -8,9 +8,9 @@
 // OSM 没有、按实拍和常识补的：楼的层数（OSM 没写，按 5 层）、立面（单元门开在北面，所以巷子南侧那排楼的单元门朝着巷子）、
 //   每排楼分成几个单元（约 20 m 一个，各有单元门和屋顶楼梯间）、银杏行（株距 5 m）、铺装、墙脚灌木、路灯、长椅、电动车、汽车、行人
 import { THREE, C, R, rr, gauss, mulberry32, toon, mesh, canvasTex, tmp } from '../../engine/ctx.js';
-import { building } from '../../engine/building.js';
+import { building, addCollider } from '../../engine/building.js';
 import { plantTrees, leafCarpet, addLeafLitter } from '../../engine/ginkgo.js';
-import { lanternLamp, bench, bike, scooter, parkedCar, stoneSign, photographer, shuttle, addLampPools, walker } from '../../engine/props.js';
+import { lanternLamp, bench, bike, scooter, parkedCar, stoneSign, photographer, shuttle, addLampPools, walker, zLoop, setFade } from '../../engine/props.js';
 import { addLightShafts } from '../../engine/lightfx.js';
 import osm from './osm.json';
 
@@ -57,6 +57,7 @@ const STILL = [
 //   同一条道上的人速度一样、间距不变，所以各人的 x 可以在道里稍微错开，看着不像排队
 const LANE_S = -0.9, LANE_E = 1.55, LANE_W = 2.4, SPEED_S = 0.78, SPEED_E = 0.9, SPEED_W = 0.7;
 export const SHUTTLE_X = -2.5;
+const PROP_TOP = 1.3;   // 自由视角里矮东西（灌木、长椅、车、石碑、蹲坐的人）碰撞盒的顶，见 build 里灌木那段
 
 function slabTex(rx, rz){
   const c = document.createElement('canvas'); c.width = c.height = 256;
@@ -214,6 +215,10 @@ export function build(app){
   const shrubI = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), hedgeMat, shrubs.length);
   shrubs.forEach(([x, y, z, r], i) => { M.compose(P.set(x, y, z), Q.identity(), S.set(r, r * 0.8, r)); shrubI.setMatrixAt(i, M); });
   shrubI.castShadow = true; shrubI.receiveShadow = true; world.add(shrubI);
+  // 自由视角：墙脚灌木不让人穿过去。矮东西的碰撞盒都用 top: true、顶至少 PROP_TOP：
+  //   nav 只在水平方向推人，竖直方向不挡，top: false 的矮盒子从上面降下来会陷进去、卡在里面走不动；top: true 时落在盒顶上。
+  //   盒顶 PROP_TOP = 1.3 比走路时的眼高（1.72）低不到 MIN_H（0.5），所以走路时挡住、不会自己迈上去
+  for (const [x, y, z, r] of shrubs) addCollider(app, { x, z, hx: r * 0.85, hz: r * 0.85, y1: Math.max(PROP_TOP, y + r * 0.8) });
 
   app.onApply((cur) => {
     lawnMat.color.copy(cur.lawn); hedgeMat.color.copy(cur.hedge);
@@ -234,7 +239,42 @@ export function build(app){
   const trees = TREES.map(t => ({ kind: 'ginkgo', side: t.side, x: t.x + rr(-0.12, 0.12), y: GROUND_Y, z: t.z + rr(-0.3, 0.3), h: rr(11.5, 13.5), tilt: t.side * rr(0.015, 0.045) }));
   for (const [x, z] of MAGS) trees.push({ kind: 'mag', side: 0, x, y: GROUND_Y, z, h: rr(2.2, 2.6), tilt: 0 });
   for (const [x, z] of [[-5.9, 84.6]]) trees.push({ kind: 'ever', side: 0, x, y: GROUND_Y, z, h: rr(3.0, 3.6), tilt: 0 });
-  plantTrees(app, trees);
+  // 银杏树冠不插进楼上的阳台栏板（外沿 |x| = 6.46）、空调和窗套：银杏的团块（含叶片外沿 r）在 |x| + r 超过 6.4 时沿 x 往里软收
+  //   （离边界 0.5 m 以内开始收，单调，收完正好贴边，只改位置、不耗随机数），约一成团块往里挪，平均 0.35 m。
+  //   不用 plantTrees 的 clampX：它对所有树都收，会把东口楼外的玉兰（x 6.3）和常绿树（x -5.9，冠幅约 3.5 m）的树冠整个挤歪到一边（最多挪 2.7 m）；
+  //   fit 只挪团块，不挪枝条：贴楼一侧有几根小枝的末端团块收进来以后，小枝本身没跟着收，露出一截细枝（高 12 m 左右，很细）。
+  //   要让小枝跟着团块走得改 plantTrees（fit 挪了小枝末端的团块时把小枝重新指向团块），场景里拿不到小枝
+  const CANOPY_X = 6.4, CANOPY_SOFT = 0.5;
+  const softIn = (e) => e <= CANOPY_X - CANOPY_SOFT ? e : CANOPY_X - CANOPY_SOFT * Math.exp(-(e - (CANOPY_X - CANOPY_SOFT)) / CANOPY_SOFT);
+  const { blobs: crownBlobs } = plantTrees(app, trees, { fit: (p, r, t) => { if (t.kind === 'ginkgo') p.x = Math.sign(p.x) * (softIn(Math.abs(p.x) + r) - r); } });
+  // 自由视角里的树。nav 只在水平方向推人、竖直方向不挡，所以：
+  //   · 能从上面降下来的盒子，顶上要能站（top: true），否则降进盒子就被横推、卡在里面；
+  //   · 不用悬空的盒子（从底下升进去同样会卡住），盒子一律从地面起。
+  // 银杏：树干一直通到树顶（引擎里树干是高 h 的圆柱，底半径 0.26、顶 0.13，按 tilt 往一侧歪，树顶偏出去最多约 0.6 m），
+  //   所以沿树干轴线每 3 m 一节竖直盒子（盒子按这一节的轴线中点放，x 向加上这一节里轴线的偏移），最上面一节到树顶、顶上能站：
+  //   在树冠里飞会被树干挡住，从上面降下来落在树顶（不会再从 7 m 处的盒子顶上被横推出去、或者正对着降进树干卡住）。
+  //   下面几节 top: false：相邻两节只错开不到 0.14 m，降落时擦着树干最多被推开这么多
+  // 玉兰：树冠下沿离地 1.8–2.3 m，和走路时的眼高（1.72）差不多，盒子仍按树冠内圈（1.1 m）从地面到树冠顶，人走到树冠边上停住；
+  // 常绿树：树冠下沿离地 2.7 m 以上，比眼高高出 1 m，人可以走到树冠底下，盒子只包树干（底半径 0.21），一直到树冠顶、顶上能站
+  //   （原来按树冠内圈 1.8 m 做，离细树干 2.2 m 就走不动了，像一堵看不见的墙）
+  // 树冠顶按团块实际算（玉兰春天放大到 1.05 倍）
+  const crownTop = new Map();
+  for (const b of crownBlobs) if (b.kind !== 'ginkgo') crownTop.set(b.ti, Math.max(crownTop.get(b.ti) ?? -Infinity, b.p.y + b.s.y * (b.kind === 'mag' ? 1.05 : 1)));
+  const SEG = 3;
+  trees.forEach((t, i) => {
+    if (t.kind === 'ginkgo'){
+      const sn = -Math.sin(t.tilt), cs = Math.cos(t.tilt), n = Math.ceil(t.h / SEG);
+      for (let k = 0; k < n; k++){
+        const a = k * t.h / n, b = (k + 1) * t.h / n;
+        const rad = Math.max(0.16, 0.26 - 0.13 * a / t.h + (k === 0 ? 0.02 : 0));   // 最下面一节包住刷白的那一圈（半径 0.275）
+        addCollider(app, { x: t.x + sn * (a + b) / 2, z: t.z, hx: rad + Math.abs(sn) * (b - a) / 2, hz: rad, y1: t.y + cs * b, top: k === n - 1 }).tag = 'trunk';
+      }
+      return;
+    }
+    const top = crownTop.get(i) ?? t.y + t.h + 2;
+    if (t.kind === 'mag') addCollider(app, { x: t.x, z: t.z, hx: 1.1, hz: 1.1, y1: top }).tag = 'mag';
+    else addCollider(app, { x: t.x, z: t.z, hx: 0.22, hz: 0.22, y1: top }).tag = 'ever';
+  });
   // 光柱从树冠下缘（7.5–10 m）的缝隙斜射下来；黄昏太阳在西头巷子尽头，光柱往 +z 落约 17 m，顶端 z 不超过 62，落点停在 01 机位前面
   addLightShafts(app, { area: { x: [-3.4, 3.4], y: [7.5, 10], z: [-10, 62] }, count: 22, width: [0.45, 1.3], seed: 5 });
 
@@ -268,6 +308,7 @@ export function build(app){
     let z = -74 + k * 12.8;
     if (s < 0) z = awayFrom(z, doorOf(z), 2.6);
     lanternLamp(app, s * 6.1, z, { lightOffset: [-s * 0.9, 0] });   // 光池中心在 ±5.2，半径 2.4，落在铺装以内
+    addCollider(app, { x: s * 6.1, z, hx: 0.25, hz: 0.25, y1: 4.3 });
     lamps.push([s, z]);
   }
   // 长椅长 1.8 m：南侧的要让开单元门的台阶和雨棚（|Δz| ≥ 0.9 + 1.4 + 0.5），两侧都要离路灯 1.4 m 以上
@@ -276,10 +317,14 @@ export function build(app){
     let zz = s < 0 ? awayFrom(z, doorOf(z), 2.8) : z;
     for (const [ls, lz] of lamps) if (ls === s && Math.abs(zz - lz) < 1.4) zz = lz + (zz < lz ? -1.4 : 1.4);
     bench(app, s * 6.1, zz, s > 0 ? 0 : Math.PI); benches.push([s, zz]);
+    addCollider(app, { x: s * 6.1, z: zz, hx: 0.32, hz: 0.95, y1: PROP_TOP });   // 长椅 0.5 × 1.8，靠背顶约 1 m
   }
   // 东三路对面楼前、东口：停着的车
   const cars = [['#2f3e5c', -6.2, -88.9, 0.05], ['#c9c6bf', -3.4, -89.0, -0.04], ['#8c2b2b', -0.6, -88.8, 0.08], ...CARS_E];
-  for (const [c, x, z, r] of cars) parkedCar(app, c, x, z, r);
+  for (const [c, x, z, r] of cars){
+    parkedCar(app, c, x, z, r);
+    addCollider(app, { x, z, rotY: r, hx: 0.95, hz: 2.1, y1: 1.5 });   // 车身 1.8 × 4.1，可以落到车顶上
+  }
   // 落叶堆得厚的地方：[x, z, x 向半径, z 向半径]
   const heaps = [...benches.map(([s, z]) => [s * 6.1, z, 0.6, 1.2]), ...cars.map(([, x, z]) => [x, z, 1.0, 2.0])];
   const scooterCols = ['#ece9e2', '#f08a24', '#2b2b2b', '#9cc3d9', '#e6dcc4', '#ece9e2', '#d94f45'];
@@ -295,6 +340,7 @@ export function build(app){
     v.position.set(t.side * rr(5.2, 5.8), GROUND_Y, z);
     v.rotation.y = t.side * Math.PI / 2 + rr(-0.35, 0.35);
     world.add(v); k++;
+    addCollider(app, { x: v.position.x, z: v.position.z, rotY: v.rotation.y, hx: 0.3, hz: 0.78, y1: PROP_TOP });
     heaps.push([v.position.x, v.position.z, 0.9, 0.55]);
   }
 
@@ -356,9 +402,13 @@ export function build(app){
   const carpetI = leafCarpet(app, flat, { rng: rl, glow: 1 });
   addLampPools(carpetI.material, { radius: 2.4 });
   stoneSign(app, { title: '银杏道', sub: 'GINKGO AVENUE · HUST', x: -5.0, z: 83.2, rotY: 0.25 });
+  addCollider(app, { x: -5.0, z: 83.2, rotY: 0.25, hx: 1.3, hz: 0.3, y1: PROP_TOP });   // 石碑 2.6 × 0.6，顶在 1.27
 
   /* ---------- 人：站着拍、蹲着拍、坐在落叶里，再加几位路人和推车的人 ---------- */
-  for (const [coat, pants, x, z, rotY, pose] of STILL) photographer(app, coat, pants, x, z, rotY, pose);
+  for (const [coat, pants, x, z, rotY, pose] of STILL){
+    photographer(app, coat, pants, x, z, rotY, pose);
+    addCollider(app, { x, z, hx: 0.3, hz: 0.3, y1: pose === 'stand' ? GROUND_Y + 1.7 : PROP_TOP });
+  }
   // 走路的人：骨骼动画，腿和手臂按步态摆动；推车的人手扶车把，车挂在他的 group 里。分道见文件开头的 LANE_E / LANE_W
   const walkers = [
     // 南半边往东
@@ -376,17 +426,16 @@ export function build(app){
   const car = shuttle(app);
   car.position.set(SHUTTLE_X, GROUND_Y, 0);
   let carZ = 22;
-  const ZMIN = ZA0 + 1.5, ZMAX = ZA1, ZSPAN = ZMAX - ZMIN;
-  const wrapZ = (z) => ((z - ZMIN) % ZSPAN + ZSPAN) % ZSPAN + ZMIN;
-  const edgeFade = (z) => clamp(Math.min(z - ZMIN, ZMAX - z) / 2.5, 0, 1);
+  // 巷子两头（接马路的地方）3 m 里淡出（透明度，不缩放），淡完从另一头淡入
+  const loop = zLoop(ZA0 + 1.5, ZA1);
   app.onUpdate((dt, T) => {
-    carZ = wrapZ(carZ + dt * 1.6);
-    car.position.z = carZ; car.scale.setScalar(Math.max(edgeFade(carZ), 0.001));
+    carZ = loop.wrap(carZ + dt * 1.6);
+    car.position.z = carZ; setFade(car, loop.alpha(carZ));
     for (const w of walkers){
-      w.z = wrapZ(w.z + w.dir * w.speed * dt);
+      w.z = loop.wrap(w.z + w.dir * w.speed * dt);
       const g = w.w.group;
       g.position.set(w.x, GROUND_Y, w.z); g.rotation.y = w.dir > 0 ? 0 : Math.PI;
-      g.scale.setScalar(Math.max(edgeFade(w.z), 0.001));
+      setFade(g, loop.alpha(w.z));
       w.w.step(dt, w.speed);
     }
   });

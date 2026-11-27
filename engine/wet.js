@@ -4,6 +4,8 @@
 //   倒影：从片元沿「镜面反射后的视线」射出去，和登记过的竖直发光矩形（招牌、橱窗所在的立面）求交；
 //         命中矩形就加上它的颜色。命中点的高度允许超出矩形上沿一大截，倒影就朝镜头方向拉长，像湿路面上的光柱；
 //         再用横向的碎纹把光柱切成一段一段（三渲二常见的画法），颜色分两档硬边，不做平滑渐变。
+//         竖杆（路灯）不切段：灯头的倒影是一道连续的光柱，从灯杆脚连到灯头的镜像，再往镜头方向拉长、渐淡，
+//         边缘柔和、沿长度只有低频的轻微摆动（切成一段段的短竖块远看像地上站着的小人）。
 //   洒光：立面前方一定深度内的地面加两档硬边暖光（和 props.js 的路灯光池同一个思路）。
 // 和材质已有的 onBeforeCompile 串联；props.js 的 addLampPools 也是串联写法，两者谁先谁后都行（建议先 wetGround 再 addLampPools）。
 import { THREE, C } from './ctx.js';
@@ -67,13 +69,14 @@ export function setWet({ wet, rain, lights, sheen, snow, t }){
 // 给地面材质打补丁。opts：
 //   tile: [长, 宽]（米），石砖尺寸，长边沿 x，隔行错开半块；0 表示不画砖缝
 //   puddle：积水斑的比例（0–1），refl：倒影强度，stretch：倒影往镜头方向拉长的倍数
-export function wetGround(mat, { tile = [1.2, 0.6], puddle = 0.35, refl = 1, stretch = 2.2 } = {}){
+//   snow：冬天按 setWet({ snow }) 混积雪色；水面（河、池）传 false，冬天不会变成雪地
+export function wetGround(mat, { tile = [1.2, 0.6], puddle = 0.35, refl = 1, stretch = 2.2, snow = true } = {}){
   const prev = mat.onBeforeCompile;
   const prevKey = mat.customProgramCacheKey === THREE.Material.prototype.customProgramCacheKey
     ? ((src) => () => src)(prev.toString())
     : mat.customProgramCacheKey.bind(mat);
   const f = (x) => Number(x).toFixed(3);
-  const key = `|wet${f(tile[0])},${f(tile[1])},${f(puddle)},${f(refl)},${f(stretch)}`;
+  const key = `|wet${f(tile[0])},${f(tile[1])},${f(puddle)},${f(refl)},${f(stretch)}${snow ? '' : ',nosnow'}`;
   mat.onBeforeCompile = function(sh, renderer){
     prev.call(this, sh, renderer);
     Object.assign(sh.uniforms, wetU);
@@ -113,7 +116,7 @@ float wetNoise(vec2 p){
     float pn = wetNoise(vWetW.xz * 0.32) * 0.65 + wetNoise(vWetW.xz * 1.1 + 7.0) * 0.35;
     wetPud = step(${f(1 - puddle)}, pn) * uWet;
     diffuseColor.rgb *= mix(1.0, 0.56 - 0.14 * wetPud, uWet);
-    diffuseColor.rgb = mix(diffuseColor.rgb, uSnowCol, uSnowCover * (1.0 - 0.5 * wetPud));
+    ${snow ? 'diffuseColor.rgb = mix(diffuseColor.rgb, uSnowCol, uSnowCover * (1.0 - 0.5 * wetPud));' : '// 水面：不积雪'}
   }`)
       // 倒影、洒光、天光、涟漪：加在自发光上，不受光照影响
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
@@ -133,7 +136,7 @@ float wetNoise(vec2 p){
     // 倒影被涟漪和风吹的水面揉皱：横向偏一点；离得越远偏得越多
     float wob = (wetNoise(vec2(vWetW.x * 2.3, vWetW.z * 2.3) + uRainT * 0.8) - 0.5) * 0.22;
     float wetK = uWet * (0.6 + 0.4 * wetPud);
-    vec3 refl = vec3(0.0), spill = vec3(0.0);
+    vec3 refl = vec3(0.0), reflP = vec3(0.0), spill = vec3(0.0);
     for (int i = 0; i < ${MAX_SRC}; i++){
       if (i >= uSrcN) break;
       vec4 a = uSrcA[i], b = uSrcB[i]; vec3 c = uSrcC[i];
@@ -165,18 +168,29 @@ float wetNoise(vec2 p){
           }
         }
       } else {
-        // 竖杆（路灯灯头）：反射视线在水平面上离灯杆最近的地方，看高度落不落在灯头范围（往下拉长）
+        // 竖杆（路灯灯头）：反射视线在水平面上离灯杆最近的地方，看那里的高度 hy 落在光柱的哪一段：
+        //   [y0, y1] 是灯头的镜像（最亮）；往上（地面上更靠近镜头）拉长到 yS 渐淡；往下一直连到灯杆脚（hy = 地面），较暗
+        //   宽度方向是柔和的两档（亮芯 + 外晕），沿长度只做低频的轻微左右摆动，不切段
         vec2 d2 = a.zw - vWetW.xz, r2 = Rd.xz;
         float rl2 = dot(r2, r2);
         if (rl2 > 1e-6){
           float t = dot(d2, r2) / rl2;
           if (t > 0.0){
-            float off = length(d2 - r2 * t);
+            vec2 e2 = d2 - r2 * t;
+            float side = dot(e2, vec2(-r2.y, r2.x)) * inversesqrt(rl2);   // 带符号的横向偏移
             float hy = vWetW.y + Rd.y * t;
-            float w = b.z * (1.0 + t * 0.02) + wob * 0.3;
-            float inY = step(b.x, hy) * step(hy, b.y + (b.y - b.x + 1.0) * ${f(stretch)} * 0.5);
-            float dash = step(0.5, wetNoise(vec2(off * 3.0 + hy, camD * 4.5)));
-            refl += c * step(off, w) * inY * dash * (0.4 + 0.6 * step(off, w * 0.4));
+            float yS = b.y + (b.y - b.x + 1.0) * ${f(stretch)};
+            float up = 1.0 - smoothstep(b.y, yS, hy);                       // 往镜头方向渐淡
+            float down = mix(0.28, 1.0, smoothstep(b.x - 0.6, b.x, hy)) * smoothstep(vWetW.y - 0.05, vWetW.y + 0.25, hy);   // 往灯杆脚：暗一档，连到杆脚
+            float prof = hy > b.y ? up : down;
+            if (prof > 0.001){
+              float sway = (wetNoise(vec2(hy * 0.9 + a.z * 3.1, uRainT * 0.5 + a.w)) - 0.5) * 0.7 + wob * 0.25;
+              float w = b.z * (1.0 + t * 0.02) * mix(0.6, 1.0, prof);
+              float ao = abs(side + sway * b.z);
+              float halo = 1.0 - smoothstep(w * 0.5, w, ao);
+              float core = 1.0 - smoothstep(w * 0.18, w * 0.38, ao);
+              reflP += c * prof * (0.4 * halo + 0.6 * core);
+            }
           }
         }
       }
@@ -185,6 +199,8 @@ float wetNoise(vec2 p){
     float graze = 1.0 + Vd.y;
     vec3 sheen = uSheen * (step(0.9, graze) * 0.5 + step(0.965, graze) * 0.5);
     totalEmissiveRadiance += (refl * ${f(refl)} * (1.0 - 0.45 * ring) + sheen + uSheen * ring * 1.6) * wetK;
+    // 路灯光柱不跟积水斑的硬边一起明暗跳变（否则又被切成一块块）
+    totalEmissiveRadiance += reflP * ${f(refl)} * (1.0 - 0.3 * ring) * uWet * 0.85;
     totalEmissiveRadiance += spill * diffuseColor.rgb * 1.3 * (1.0 + 0.5 * wetK);
   }`);
   };

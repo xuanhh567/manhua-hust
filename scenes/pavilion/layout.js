@@ -10,6 +10,7 @@ import { plantTrees } from '../../engine/ginkgo.js';
 import { plantCamphors } from '../../engine/camphor.js';
 import { lanternLamp, bench, photographer, person, walker, addLampPools } from '../../engine/props.js';
 import { addCollider } from '../../engine/building.js';
+import { prismColliders } from '../../engine/storefront.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import OSM from './osm.json';
 
@@ -22,13 +23,8 @@ const ring = (id) => byId(id).rings[0].slice(0, -1);         // 闭合环去掉�
 const near = (p, q, e = 0.5) => Math.hypot(p[0] - q[0], p[1] - q[1]) < e;
 
 // 镜湖西塘、池中方亭、亭子到北岸的汀步线、环池小路
+// 池岸直接传 OSM 的顶点：pond() 平滑前会先把每条边加密到不超过 4 m（maxSeg），岸线贴着真实水岸，不会往陆地鼓
 export const POND = ring('w103495757');
-// pond() 用 Catmull-Rom 把控制点连成光滑岸线。OSM 的池岸顶点很稀（北岸一条边 90 m），直接平滑会往陆地鼓出 6 m，
-// 把北岸的路、路灯、长椅都圈进水里。每条边先每隔不到 4 m 插一个点，平滑后的岸线就贴着真实的 OSM 水岸
-const densify = (poly, step = 4) => poly.flatMap((a, i) => {
-  const b = poly[(i + 1) % poly.length], n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / step));
-  return Array.from({ length: n }, (_, k) => [a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n]);
-});
 const PAV_RING = ring('w103495749');
 export const PAV = { x: PAV_RING.reduce((s, p) => s + p[0], 0) / 4, z: PAV_RING.reduce((s, p) => s + p[1], 0) / 4 };
 export const BRIDGE = byId('w838111741').rings[0];
@@ -184,36 +180,6 @@ function facadeTex(wall, glass){
   // 侧面的 v 是 1 - 高度，反过来乘再平移一格，纹理坐标就成了 高度 / 3.4：层底对齐地面，窗台在窗下，楼顶落在两层之间不切窗
   const t = canvasTex(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(1 / 3.6, -1 / 3.4); t.offset.set(0, 1 / 3.4); return t;
 }
-// 自由视角的碰撞：沿线段 a → b 立一块竖直的板，side 给正负表示往线段左手边或右手边加厚 th（不给就以线段为中线）
-function wallAlong(app, a, b, th, { side = 0, y0, y1 = 4, top = false } = {}){
-  const dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz); if (l < 1e-3) return;
-  const nx = -dz / l, nz = dx / l, o = side * th / 2;
-  addCollider(app, { x: (a[0] + b[0]) / 2 + nx * o, z: (a[1] + b[1]) / 2 + nz * o, rotY: Math.atan2(-dz, dx), hx: l / 2 + 0.05, hz: th / 2, y0, y1, top });
-}
-// 楼的轮廓按主方向切成 1 m 宽的条，每条（或几条跨度一样的并成一块）登记一个碰撞盒，楼顶可以站人
-function footprintColliders(app, poly, H){
-  let best = 0, rot = 0;
-  for (let i = 0; i < poly.length; i++){ const a = poly[i], b = poly[(i + 1) % poly.length], l = Math.hypot(b[0] - a[0], b[1] - a[1]); if (l > best){ best = l; rot = Math.atan2(-(b[1] - a[1]), b[0] - a[0]); } }
-  const c = Math.cos(rot), s = Math.sin(rot);
-  const L = poly.map(([x, z]) => [c * x - s * z, s * x + c * z]);    // 世界 → 局部（和 addCollider 的 rotY 约定一致）
-  let z0 = 1e9, z1 = -1e9; for (const p of L){ z0 = Math.min(z0, p[1]); z1 = Math.max(z1, p[1]); }
-  const strips = [];
-  for (let z = z0; z < z1; z += 1){
-    const zb = Math.min(z + 1, z1), zc = (z + zb) / 2, xs = [];
-    for (let i = 0; i < L.length; i++){ const a = L[i], b = L[(i + 1) % L.length]; if ((a[1] > zc) !== (b[1] > zc)) xs.push(a[0] + (b[0] - a[0]) * (zc - a[1]) / (b[1] - a[1])); }
-    xs.sort((p, q) => p - q);
-    for (let i = 0; i + 1 < xs.length; i += 2){
-      const prev = strips.find(r => r.open && Math.abs(r.x0 - xs[i]) < 0.25 && Math.abs(r.x1 - xs[i + 1]) < 0.25);
-      if (prev){ prev.z1 = zb; prev.seen = true; } else strips.push({ x0: xs[i], x1: xs[i + 1], z0: z, z1: zb, open: true, seen: true });
-    }
-    for (const r of strips){ if (!r.seen) r.open = false; r.seen = false; }
-  }
-  for (const r of strips){
-    const lx = (r.x0 + r.x1) / 2, lz = (r.z0 + r.z1) / 2;
-    addCollider(app, { x: c * lx + s * lz, z: -s * lx + c * lz, rotY: rot, hx: (r.x1 - r.x0) / 2, hz: (r.z1 - r.z0) / 2, y1: H });
-  }
-}
-
 export function build(app){
   const { world } = app;
   const { M, Q, P, S, E } = tmp;
@@ -242,63 +208,61 @@ export function build(app){
     }
   }
   const pd = pond(app, {
-    outline: densify(POND), rect: [X0, X1, Z0, Z1], groundMat: lawnMat, wallMat, waterY: WATER_Y, depth: 1.3,
+    outline: POND, rect: [X0, X1, Z0, Z1], groundMat: lawnMat, wallMat, waterY: WATER_Y, depth: 1.3,
     iceHoles: [...stoneCand.map(s => ({ x: s.x, z: s.z, r: s.r * 0.6 })), { x: PAV.x, z: PAV.z, r: 3.2 }],
   });
   const stones = stoneCand.filter(s => pd.inside(s.x, s.z) && pd.edgeDist(s.x, s.z) > 0.35 && Math.hypot(s.x - PAV.x, s.z - PAV.z) > 2.9);
   steppingStones(app, stones, { top: WATER_Y + 0.3, bottom: -1.3 });
 
-  /* ---------- 自由视角：水面走不进去，只能沿汀步走到亭子里 ----------
-   * 沿池岸立一圈看不见的板（往水里加厚 1.5 m，从 02 机位那种伸出岸边的地方进自由视角，会被推回岸上），
-   * 汀步两边各一道，夹出一条 1.5 m 宽的走廊；亭子：台基和台阶能站上去，四周（台阶口除外）、坐凳、柱子都挡住 */
-  const cor = [...[2.0, 2.4, 2.8].map(r => [PAV.x + ENTRY[0] * r, PAV.z + ENTRY[1] * r]), ...sc.getSpacedPoints(40).map(v => [v.x, v.z])];
-  // 走廊半宽：人（半径 0.4）的中心离汀步中线最多 0.35 m。石头半径 0.42~0.50、离中线偏 ±0.12，外沿离中线至少 0.30 m，
-  // 人不会站到石头外面的水面上
-  const CW = 0.75;
-  // 02 机位的镜头伸出岸边 0.6 m：在这里进自由视角时，人落在一块沿岸 2 m 长的板里，nav 会从最近的一面（靠岸那面）把人推回岸上。
-  // 岸边那些短板太短，最近的一面会是侧面，人会被沿着岸往旁边推，还留在水里
-  let C2P;
-  {
-    const c2 = [5.5, 26.61];
-    let best = null;
-    for (let i = 0; i < pd.pts.length; i++){
-      const a = pd.pts[i], b = pd.pts[(i + 1) % pd.pts.length], dx = b.x - a.x, dz = b.y - a.y, t = clampT(((c2[0] - a.x) * dx + (c2[1] - a.y) * dz) / (dx * dx + dz * dz));
-      const p = [a.x + dx * t, a.y + dz * t], d = Math.hypot(c2[0] - p[0], c2[1] - p[1]);
-      if (!best || d < best.d) best = { d, p, dx, dz };
-    }
-    const l = Math.hypot(best.dx, best.dz), tx = best.dx / l, tz = best.dz / l;
-    C2P = best.p;
-    wallAlong(app, [best.p[0] - tx, best.p[1] - tz], [best.p[0] + tx, best.p[1] + tz], 1.8, { side: pd.inside(best.p[0] - tz * 0.3, best.p[1] + tx * 0.3) ? 1 : -1 });
-  }
-  for (let i = 0; i < pd.pts.length; i++){
-    const a = pd.pts[i], b = pd.pts[(i + 1) % pd.pts.length];
-    const mx = (a.x + b.x) / 2, mz = (a.y + b.y) / 2, l = Math.hypot(b.x - a.x, b.y - a.y), side = pd.inside(mx - (b.y - a.y) / l * 0.3, mz + (b.x - a.x) / l * 0.3) ? 1 : -1;
-    const wx = -(b.y - a.y) / l * side, wz = (b.x - a.x) / l * side;   // 朝水的单位法线
-    // 汀步登岸处附近切成 0.3 m 的小段，只空出走廊那一截，两边和走廊的墙接上；板往水里加厚时不伸进走廊
-    const n = lineDist(mx, mz, cor) < 4 ? Math.ceil(l / 0.3) : 1;
-    for (let k = 0; k < n; k++){
-      const A = [a.x + (b.x - a.x) * k / n, a.y + (b.y - a.y) * k / n], B = [a.x + (b.x - a.x) * (k + 1) / n, a.y + (b.y - a.y) * (k + 1) / n];
-      if (lineDist((A[0] + B[0]) / 2, (A[1] + B[1]) / 2, cor) < CW + 0.15 || Math.hypot((A[0] + B[0]) / 2 - C2P[0], (A[1] + B[1]) / 2 - C2P[1]) < 0.95) continue;
-      const th = [1.5, 1.0, 0.6, 0.3].find(t => [A, B].every(p => lineDist(p[0] + wx * t, p[1] + wz * t, cor) > CW + 0.05)) || 0.3;
-      wallAlong(app, A, B, th, { side });
-    }
-  }
+  /* ---------- 自由视角：水面不能站（pond() 已经把水面登记成 walk: false 的地表），沿汀步走进亭子 ----------
+   * 汀步：每块石头登记成能站的圆（石面高度，比草地低 0.2 m，眼高跟着低）。石头之间留着 0.1–0.3 m 的水缝，
+   *   相邻两块（缝不到 0.45 m）之间、靠岸那几块和岸之间、最里面那块和亭子台阶之间各补一条 0.5 m 宽的跨步带，一步跨过去；
+   *   跨步带只在水面上算（伸到岸上的那一截不改草地的高度）
+   * 亭子：台基、台阶是能站的盒子（从汀步迈上去，眼高缓动跟上），也登记成能站的地表（盖在水面上）；
+   *   坐凳和柱子是只挡不站的小盒子。台基四周没有看不见的围板：走到台基边上，外面是水，就走不下去 */
   const pavLocal = (x, z) => { const dx = x - PAV.x, dz = z - PAV.z, c = Math.cos(PAV_ROT), s = Math.sin(PAV_ROT); return [c * dx - s * dz, s * dx + c * dz]; };
-  for (const side of [1, -1]){
-    const line = offsetLine(cor, cor.slice(1).map(() => ({})), () => side * (CW + 0.1));
-    for (let i = 1; i < line.length; i++){
-      const a = line[i - 1], b = line[i], m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], [lx, lz] = pavLocal(m[0], m[1]);
-      if ((!pd.inside(m[0], m[1]) && pd.edgeDist(m[0], m[1]) > 0.6) || (Math.abs(lx) < PLAT_HALF + 0.3 && Math.abs(lz) < PLAT_HALF + 0.3)) continue;   // 上岸后再伸 0.6 m，和岸边的板接上
-      wallAlong(app, a, b, 0.2);
-    }
-  }
   {
-    const P0 = { x: PAV.x, z: PAV.z, rotY: PAV_ROT }, H = PLAT_HALF + 0.06, d0 = 2.45 * Math.SQRT1_2;
+    const STONE_Y = WATER_Y + 0.3, HW = 0.25;
+    const links = [];
+    const link = (a, b) => links.push({ a, b, x0: Math.min(a[0], b[0]) - HW, x1: Math.max(a[0], b[0]) + HW, z0: Math.min(a[1], b[1]) - HW, z1: Math.max(a[1], b[1]) + HW });
+    for (let i = 0; i < stones.length; i++) for (let j = i + 1; j < stones.length; j++){
+      const p = stones[i], q = stones[j];
+      if (Math.hypot(p.x - q.x, p.z - q.z) - p.r - q.r < 0.45) link([p.x, p.z], [q.x, q.z]);
+    }
+    // 岸上最近的点（平滑后的岸线 pd.pts 上）
+    const bankPt = (x, z) => {
+      let best = null;
+      for (let i = 0; i < pd.pts.length; i++){
+        const a = pd.pts[i], b = pd.pts[(i + 1) % pd.pts.length], dx = b.x - a.x, dz = b.y - a.y, t = clampT(((x - a.x) * dx + (z - a.y) * dz) / (dx * dx + dz * dz));
+        const q = [a.x + dx * t, a.y + dz * t], d = Math.hypot(x - q[0], z - q[1]);
+        if (!best || d < best.d) best = { d, q };
+      }
+      return best;
+    };
+    for (const s of stones){ const b = bankPt(s.x, s.z); if (b.d - s.r < 0.7) link([s.x, s.z], [b.q[0] + (b.q[0] - s.x) / b.d * 0.3, b.q[1] + (b.q[1] - s.z) / b.d * 0.3]); }
+    const stepMouth = [PAV.x + ENTRY[0] * (PLAT_HALF + 0.3), PAV.z + ENTRY[1] * (PLAT_HALF + 0.3)];
+    const first = stones.reduce((m, s) => Math.hypot(s.x - stepMouth[0], s.z - stepMouth[1]) < Math.hypot(m.x - stepMouth[0], m.z - stepMouth[1]) ? s : m);
+    link([first.x, first.z], stepMouth);
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (const s of stones){ x0 = Math.min(x0, s.x - s.r); x1 = Math.max(x1, s.x + s.r); z0 = Math.min(z0, s.z - s.r); z1 = Math.max(z1, s.z + s.r); }
+    for (const l of links){ x0 = Math.min(x0, l.x0); x1 = Math.max(x1, l.x1); z0 = Math.min(z0, l.z0); z1 = Math.max(z1, l.z1); }
+    app.addSurface({ name: 'stepping-stones', y: STONE_Y, walk: true, box: [x0, x1, z0, z1], inside: (x, z) => {
+      for (const s of stones){ const dx = x - s.x, dz = z - s.z; if (dx * dx + dz * dz < s.r * s.r) return true; }
+      for (const l of links){
+        if (x < l.x0 || x > l.x1 || z < l.z0 || z > l.z1) continue;
+        if (segDist(x, z, l.a, l.b) < HW && pd.inside(x, z)) return true;
+      }
+      return false;
+    } });
+    // 亭子台阶、台基（坐标换到亭子局部：入口朝局部 -z）
+    const H = PLAT_HALF + 0.06, cx = PAV.x, cz = PAV.z, R = (PLAT_HALF + 0.4) * Math.SQRT2;   // R：转过的方台（连台阶）的外接框半宽
+    app.addSurface({ name: 'pavilion-step', y: 0.225, walk: true, box: [cx - R, cx + R, cz - R, cz + R], inside: (x, z) => { const [lx, lz] = pavLocal(x, z); return Math.abs(lx) <= 1.1 && lz <= -PLAT_HALF && lz >= -(PLAT_HALF + 0.34); } });
+    app.addSurface({ name: 'pavilion-platform', y: 0.45, walk: true, box: [cx - R, cx + R, cz - R, cz + R], inside: (x, z) => { const [lx, lz] = pavLocal(x, z); return Math.abs(lx) <= H && Math.abs(lz) <= H; } });
+    const P0 = { x: PAV.x, z: PAV.z, rotY: PAV_ROT }, d0 = 2.45 * Math.SQRT1_2;
     addCollider(app, { ...P0, hx: H, hz: H, y1: 0.45 });                                  // 台基
     addCollider(app, { ...P0, lz: -(PLAT_HALF + 0.17), hx: 1.1, hz: 0.17, y1: 0.225 });   // 台阶（半高一级，上下不跳）
-    for (const [lx, lz, hx, hz] of [[H + 0.1, 0, 0.1, H + 0.2], [-H - 0.1, 0, 0.1, H + 0.2], [0, H + 0.1, H + 0.2, 0.1],
-      [-(H + 1.2) / 2 - 0.05, -H - 0.1, (H - 1.2) / 2 + 0.15, 0.1], [(H + 1.2) / 2 + 0.05, -H - 0.1, (H - 1.2) / 2 + 0.15, 0.1]]) addCollider(app, { ...P0, lx, lz, hx, hz, y1: 4, top: false });
-    for (const [lx, lz, hx, hz] of [[d0 - 0.02, 0, 0.2, d0], [-(d0 - 0.02), 0, 0.2, d0], [0, d0 - 0.02, d0, 0.2]]) addCollider(app, { ...P0, lx, lz, hx, hz, y1: 4, top: false });   // 三面坐凳
+    // 三面坐凳（凳面加裙板，深 0.4 m）：挡到台基上 1.25 m，站在台基上走不过去，稍微飞起来可以跨过去
+    for (const [lx, lz, hx, hz] of [[d0 - 0.02, 0, 0.2, d0], [-(d0 - 0.02), 0, 0.2, d0], [0, d0 - 0.02, d0, 0.2]]) addCollider(app, { ...P0, lx, lz, hx, hz, y1: 1.7, top: false });
     for (const sx of [-1, 1]) for (const sz of [-1, 1]) addCollider(app, { ...P0, lx: sx * d0, lz: sz * d0, hx: 0.16, hz: 0.16, y1: 3.3, top: false });   // 柱子
   }
 
@@ -375,11 +339,27 @@ export function build(app){
     const dorm = f.tags.building === 'residential';
     const wm = toon(0xffffff, { map: facadeTex(dorm ? '#d8cdb8' : '#cfc6b4', dorm ? '#5f6f7c' : '#56677a') });
     world.add(mesh(g, [snowy(toon('#9d968a'), { lo: 0.5 }), wm], true, true));
-    footprintColliders(app, poly, H);
+    prismColliders(app, poly, H);   // 自由视角：墙挡人，楼顶能站（engine/storefront.js）
   }
 
   /* ---------- 池中方亭 ---------- */
-  pavilion(app, { x: PAV.x, z: PAV.z, y: 0, rotY: PAV_ROT, n: 4, rc: 2.45, colH: 2.8, over: 1.45, platH: 0.45, platR: 3.3, base: -1.3, steps: 1, seat: 'red', tile: '#8a4c3c' });
+  const pv = pavilion(app, { x: PAV.x, z: PAV.z, y: 0, rotY: PAV_ROT, n: 4, rc: 2.45, colH: 2.8, over: 1.45, platH: 0.45, platR: 3.3, base: -1.3, steps: 1, seat: 'red', tile: '#8a4c3c' });
+  // 自由视角：亭顶。原来没有碰撞，飞到亭子上方往下降会穿过亭顶落进亭子里。
+  // 四坡攒尖顶（檐口 yE = 3.57，宝顶 5.97，四条垂脊比瓦面高 0.3–0.5 m，檐角翘到局部 ±3.4 m）按实测瓦面、垂脊高度搭能站的盒子：
+  //   四层方台（每层比上一层高 0.4–0.6 m，能一级级走上去），四条垂脊上各三段斜放的窄条（垂脊比同一圈的瓦面高，单独垫高），
+  //   盒顶取那一段瓦面、垂脊最高处往下 0.25 m：蹲着（眼睛离盒顶 0.5 m）也不贴到瓦上，站着眼睛离瓦面 1.4–2 m。
+  //   盒底都在 yE − 0.17（nav.js 里眼睛低于盒底 0.5 m 就从底下过）：站在台基上（眼高 2.05）、从水面上空低飞进檐下（眼高 2.1–2.9）都不受影响。
+  //   宝顶葫芦是只挡不站的细柱（半宽 0.12，推出去不超过 0.6 m，不会把人卡在正中间）
+  {
+    const y0 = pv.yE - 0.17;
+    for (const [h, dy] of [[2.9, 0.30], [2.0, 0.70], [1.25, 1.25], [0.6, 1.95]]) addCollider(app, { x: PAV.x, z: PAV.z, rotY: PAV_ROT, hx: h, hz: h, y0, y1: pv.yE + dy });
+    // 垂脊：局部对角线上切比雪夫距离 d0–d1 那一段（沿对角线的长度是 d·√2），盒子转 45° 顺着垂脊放
+    for (const [d0, d1, dy] of [[0.6, 1.2, 1.58], [1.2, 2.0, 0.98], [2.0, 2.9, 0.43], [2.9, 3.55, 0.93]]) for (let k = 0; k < 4; k++){
+      const u = (d0 + d1) / 2 * Math.SQRT2, a = PAV_ROT + Math.PI / 4 + k * Math.PI / 2;
+      addCollider(app, { x: PAV.x, z: PAV.z, rotY: a, lx: u, hx: (d1 - d0) / 2 * Math.SQRT2, hz: 0.2, y0, y1: pv.yE + dy });
+    }
+    addCollider(app, { x: PAV.x, z: PAV.z, hx: 0.12, hz: 0.12, y0: pv.yE + 2.05, y1: pv.yE + pv.H + 0.95, top: false });
+  }
 
   /* ---------- 岸石：南岸、西头这些没有路缘的地方 ---------- */
   const rocks = [];
@@ -435,6 +415,8 @@ export function build(app){
   for (const [x, z] of [[25, 42], [-30, 14], [36, -6], [-12, 30]]) if (treeOK(x, z, 0.5)) gk.push({ kind: 'ever', side: 1, x, y: 0, z, h: 3.2, tilt: 0 });
   if (!gk.some(t => t.kind === 'ever')) gk.push({ kind: 'ever', side: 1, x: 40, y: 0, z: 46, h: 3, tilt: 0 });
   plantTrees(app, gk);
+  // 自由视角：树干挡人（银杏、桂花的树干底部半径约 0.26、0.21 m，挡到分枝以下）
+  for (const t of gk) addCollider(app, { x: t.x, z: t.z, hx: t.kind === 'ginkgo' ? 0.26 : 0.22, hz: t.kind === 'ginkgo' ? 0.26 : 0.22, y1: t.kind === 'ginkgo' ? 4 : 1.6, top: false });
 
   // 北岸路边斜向水面的大樟树（实拍 02 机位左边那棵）：登岸处往东 20 m
   const lp = along(NORTH_PATH, 20), [llx, llz] = landSide(lp);
@@ -453,6 +435,8 @@ export function build(app){
     cams.push({ x: px, y: 0, z: pz, h: 11 + gr() * 4, r: 3.8 + gr() * 1.4, lean: [(gr() - 0.5) * 1.2, (gr() - 0.5) * 1.2], seed: 800 + cams.length });
   }
   plantCamphors(app, cams);
+  // 香樟树干：底部半径 h / 12 × 0.34（engine/camphor.js），直的那一截到分叉处（至少 0.26 h）
+  for (const t of cams){ const r = t.h / 12 * 0.34; addCollider(app, { x: t.x, z: t.z, hx: r, hz: r, y1: t.h * 0.26 + 0.4, top: false }); }
 
   /* ---------- 灌木：03 机位前景、汀步登岸处两边 ---------- */
   const shrubs = [];
@@ -463,6 +447,7 @@ export function build(app){
     if (pd.inside(x, z) || pd.edgeDist(x, z) <= 0.3 + r * 0.5) return false;
     for (const l of roadLines) if (lineDist(x, z, l.pts) < l.w / 2 + r * 1.2 + 0.05) return false;
     if (lineDist(x, z, BRIDGE) < r * 1.2 + 0.5) return false;                                 // 汀步登岸的口子留出来
+    for (const l of LANES) if (lineDist(x, z, l) < r * 1.2 + 0.5) return false;               // 绕池走的人身边留 0.5 m（人半宽约 0.2 m），不从灌木叶里蹭过去
     if (keepOut.some(([px, pz]) => Math.hypot(x - px, z - pz) < r * 1.2 + 0.7)) return false;
     if (shrubs.some(o => Math.hypot(x - o.x, z - o.z) < (r + o.r) * 0.9)) return false;
     shrubs.push({ x, z, r, f }); return true;
@@ -476,22 +461,32 @@ export function build(app){
   if (!shrubs.length) shrubI.setMatrixAt(0, M.makeScale(0, 0, 0));
   shrubs.forEach((b, i) => { M.compose(P.set(b.x, b.r * b.f * 0.6, b.z), Q.setFromEuler(E.set(0, br() * 6, 0)), S.set(b.r * 1.2, b.r * b.f, b.r)); shrubI.setMatrixAt(i, M); shrubI.setColorAt(i, SH[i % 3]); });
   shrubI.castShadow = true; shrubI.receiveShadow = true; world.add(shrubI);
+  // 灌木（高 0.3–0.9 m）：自由视角绕着走，不从中间穿过去。
+  // 盒顶不能按灌木的真实高度给：nav.js 里眼睛高过盒顶 MIN_H（0.5 m）就算从上面飞过去，站着眼高 1.6，盒顶低于 1.1 m 就挡不住人。
+  // 给到 1.15 m：站着、蹲着走都绕开，稍微飞起来一点（眼高 1.65 以上）才能从灌木上面过去
+  for (const b of shrubs) addCollider(app, { x: b.x, z: b.z, hx: b.r, hz: b.r, y1: Math.max(1.15, b.r * b.f * 1.6), top: false });
 
   /* ---------- 路灯、长椅：沿北岸鹅卵石路 ---------- */
   for (let d = 10; d < plen - 4; d += 16){
     const p = along(NORTH_PATH, d), [lx, lz] = landSide(p);
     lanternLamp(app, p.x + lx * 1.8, p.z + lz * 1.8, { lightOffset: [-lx * 1.6, -lz * 1.6] });
+    addCollider(app, { x: p.x + lx * 1.8, z: p.z + lz * 1.8, hx: 0.2, hz: 0.2, y1: 4.4, top: false });   // 自由视角：灯杆
   }
   for (const d of [30, 62]){
     const p = along(NORTH_PATH, d); if (!p) continue;
     const [lx, lz] = landSide(p);
-    bench(app, p.x + lx * 1.9, p.z + lz * 1.9, Math.atan2(-lz, lx));   // 长椅默认人面朝 -x（转 rotY 后朝 (-cos, sin)），转成面朝路和水、靠背朝陆地
+    const rot = Math.atan2(-lz, lx);
+    bench(app, p.x + lx * 1.9, p.z + lz * 1.9, rot);   // 长椅默认人面朝 -x（转 rotY 后朝 (-cos, sin)），转成面朝路和水、靠背朝陆地
+    addCollider(app, { x: p.x + lx * 1.9, z: p.z + lz * 1.9, rotY: rot, lx: 0.03, hx: 0.3, hz: 0.92, y1: 1.15, top: false });   // 自由视角：长椅（0.6 × 1.8 m）；盒顶 1.15 m，理由同灌木：站着走挡得住
   }
 
   /* ---------- 人：北岸拍亭子的、亭子里站着的、北岸路上走的 ---------- */
   photographer(app, '#2c2c30', '#3b3f4a', SNAPPER[0], SNAPPER[1], Math.atan2(PAV.x - SNAPPER[0], PAV.z - SNAPPER[1]), 'stand');
-  const sitter = person(app, '#c94f45', '#2f3340', 'stand');
-  sitter.position.set(PAV.x + ENTRY[0] * 0.6 + ENTRY[1] * 1.2, 0.45, PAV.z + ENTRY[1] * 0.6 - ENTRY[0] * 1.2); sitter.rotation.y = PAV_ROT + 2.6;
+  // 亭子里站着的人：脚底高度由 person() 按登记的台基地表自动取（0.45 m）
+  const VISITOR = [PAV.x + ENTRY[0] * 0.6 + ENTRY[1] * 1.2, PAV.z + ENTRY[1] * 0.6 - ENTRY[0] * 1.2];
+  person(app, '#c94f45', '#2f3340', 'stand', { x: VISITOR[0], z: VISITOR[1], rotY: PAV_ROT + 2.6 });
+  // 自由视角：站着不动的两个人挡路，不从身体里穿过去
+  for (const [x, z] of [SNAPPER, VISITOR]) addCollider(app, { x, z, hx: 0.25, hz: 0.25, y1: 1.8, top: false });
   // 绕池走的人：lane 0 顺着 LOOP 走（池子在左手边），lane 1 反着走；同一条道上的人速度一样，不会追上前面的人
   const laneLen = LANES.map(l => { const c = [0]; for (let i = 1; i < l.length; i++) c.push(c[i - 1] + Math.hypot(l[i][0] - l[i - 1][0], l[i][1] - l[i - 1][1])); return c; });
   const at = (k, s) => {

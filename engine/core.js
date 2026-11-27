@@ -50,14 +50,25 @@ export function createApp(def){
     onApply(f){ hooks.apply.push(f); },     // f(cur, dirty)：每帧按季节和时段更新材质，dirty 为真时再做重活
     onUpdate(f){ hooks.update.push(f); },   // f(dt, T)：动画
     onFrame(f){ hooks.frame.push(f); },     // f(camera)：镜头更新之后、渲染之前
-    // 特殊地表：{ inside(x, z) → bool, y, walk, name? }。水面登记 walk: false（自由视角不能站，飘落物落到 y 才消失），
-    // 汀步、台阶这类可以站、但高度和 groundY 不同的面登记 walk: true。后登记的优先（汀步盖在水面上）
+    // 特殊地表：{ inside(x, z) → bool, y, walk, name?, box? }。后登记的优先（汀步、台基盖在水面上）
+    //   walk: false —— 水面这类不能站的面：自由视角走不上去（沿边滑开），飞过去可以，但只能降到离它 max(groundY, y) + 2.1 m，
+    //     飘落物落到 y 才消失
+    //   walk: true —— 能站、但高度和 groundY 不同的面（汀步、台基、台阶、楼顶）：自由视角在上面时脚下地面就是 y（可以比 groundY 低），
+    //     走上走下时眼高缓动跟过去；面本身不挡人，要挡（台基的侧壁、楼墙）另外用 addCollider
+    //   box：可选 [x0, x1, z0, z1]，外接框，框外直接跳过不调 inside（inside 是多边形测试时省一点）
+    //   每帧会被调很多次（自由视角每一小步、飘落物），inside 要快：多边形先比外接框
     surfaces: [],
     addSurface(s){ app.surfaces.push(s); return s; },
     surfaceAt(x, z){
-      for (let i = app.surfaces.length - 1; i >= 0; i--){ const s = app.surfaces[i]; if (s.inside(x, z)) return s; }
+      for (let i = app.surfaces.length - 1; i >= 0; i--){
+        const s = app.surfaces[i], b = s.box;
+        if (b && (x < b[0] || x > b[1] || z < b[2] || z > b[3])) continue;
+        if (s.inside(x, z)) return s;
+      }
       return null;
     },
+    // (x, z) 处的地面高度：登记过的地表按它的 y，没有就是 groundY（不管能不能站）
+    floorAt(x, z){ const s = app.surfaceAt(x, z); return s ? (s.y ?? app.groundY) : app.groundY; },
   };
 
   const sky = createSky(scene, { dpr: DPR });

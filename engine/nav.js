@@ -6,9 +6,13 @@ import { state } from './season.js';
 // def.home: { pos, target, fov, azimuth: [min, max] }
 // def.spots: [{ id, name, look, at, mm, near?, pin, tips, photo? }]：mm 是等效 35mm 画幅的焦距；没有 mm 时用 fov（竖直视角）
 // def.roam(u, T, pos, look)：u 从 0 到 1 走完一遍，写入镜头位置和看向的点；def.roamPeriod 秒；def.roamMm 漫游焦距（缺省 24mm）
+//   def.roamLoop：可选，路线是不是首尾相接的一圈。缺省按 u = 0 和 u → 1 两头的镜头自动判断；
+//   不闭合的路线走到头时淡出到黑、跳回起点、再淡入（各 0.7 s），不会一下跳回去
 // def.bounds：可选 { x: [x0, x1], z: [z0, z1], y?: [, yMax] }，自由视角能走的范围（场景坐标，米），一般就是底座范围；
 //   y 缺省时最高飞到 groundY + 范围长边的 0.6 倍（25–70 m）。没给 bounds 时按全景视角估一个
 // app.colliders：可选，自由视角不能穿过的竖直盒子 [{ x, z, c, s, hx, hz, y0, y1, top }]（building.js 的 addCollider 登记）
+// app.surfaceAt(x, z)：特殊地表（core.js 的 addSurface 登记）。walk: false 的（水面）自由视角走不上去、也降不下去；
+//   其他的地面高度按 s.y 算（汀步、台基、楼顶）。细节见文件末尾的 createFreeBody
 //
 // 自由视角（state.mode = 'free'）：从当前镜头平滑落到人眼高度，之后由键盘、鼠标、触屏积分移动。
 //   桌面：WASD/方向键走，按住拖动或点一下画面（指针锁定）转视角，Shift 加速，E/空格升、Q/C 降，滚轮变焦
@@ -71,7 +75,7 @@ export function createNav(app, def){
       if (state.mode === 'free') leaveFree();
       tween = null; controls.enabled = false; controls.autoRotate = false;
       setNear(NEAR);
-      state.mode = 'roam'; state.spot = null; roamU = startU; camera.fov = fovFor(ROAM_MM); camera.updateProjectionMatrix();
+      state.mode = 'roam'; state.spot = null; roamU = startU; roamWrapped = false; camera.fov = fovFor(ROAM_MM); camera.updateProjectionMatrix();
       viewOff = 0; camera.clearViewOffset();   // 漫游是硬切，画面偏移也直接归零，不要慢慢滑回来
       emit('roam', true);
     } else if (state.mode === 'roam'){
@@ -110,11 +114,8 @@ export function createNav(app, def){
   /* ---------- 自由视角 ---------- */
   const { clamp } = THREE.MathUtils;
   const GROUND = app.groundY ?? 0;
-  const EYE = 1.6;          // 人眼离地
-  const MIN_H = 0.5;        // 飞行时离地面（或楼顶）最低
-  const RAD = 0.4;          // 人的半径：离墙至少这么远
-  const NEAR_FREE = 0.15;   // 贴墙时 16mm 广角的近裁剪面四角离眼睛约 0.25 m，比 RAD 小，不会切进墙里
-  const WALK = 3.2, CLIMB = 2.6, RUN = 3;   // 走、升降（米/秒），Shift 或摇杆拖出圈外时乘 RUN
+  const { EYE, WALK, RUN } = FREE;   // 人眼离地、走路速度、加速倍数；碰撞、地表、台阶、积分见文件末尾的 createFreeBody
+  const NEAR_FREE = 0.15;   // 贴墙时 16mm 广角的近裁剪面四角离眼睛约 0.25 m，比人的半径（0.4 m）小，不会切进墙里
   const MM_MIN = 16, MM_MAX = 120;
   // 能走的范围：spots.js 的 bounds；没有时按全景视角估一个
   const BD = (() => {
@@ -129,8 +130,9 @@ export function createNav(app, def){
     return { x0, x1, z0, z1, yMax };
   })();
 
-  const fp = new THREE.Vector3(), fv = new THREE.Vector3(), fe = new THREE.Euler(0, 0, 0, 'YXZ'), V1 = new THREE.Vector3();
-  let yaw = 0, pitch = 0, mmCur = ROAM_MM, mmWant = ROAM_MM, lookX = 0, lookY = 0, bobT = 0, floorY = GROUND;
+  const body = createFreeBody(app, BD), fp = body.fp, fv = body.fv;
+  const fe = new THREE.Euler(0, 0, 0, 'YXZ'), V1 = new THREE.Vector3();
+  let yaw = 0, pitch = 0, mmCur = ROAM_MM, mmWant = ROAM_MM, lookX = 0, lookY = 0, bobT = 0;
   // 落地过程：从进入时的镜头位置、朝向、视角插值到 fp / (pitch, yaw) / fovFor(mmCur)
   let land = null;
   const landP0 = new THREE.Vector3();
@@ -146,47 +148,14 @@ export function createNav(app, def){
     lookX = lookY = 0; mouse.on = false; touches.length = 0;
   }
 
-  // 和楼的碰撞：人是半径 RAD 的竖直圆柱，楼是绕 y 轴转过的盒子。圆和盒子在水平面上相交时沿最近点推出去，
-  // 推力和墙垂直，贴着墙走就是沿墙滑动。上一步还在盒顶 MIN_H 以上的（从上面落下来），盒顶当地面，返回最高的那个地面
-  function collide(prevY){
-    const list = app.colliders;
-    let floor = GROUND;
-    if (!list || !list.length) return floor;
-    for (let pass = 0; pass < 2; pass++){   // 两遍：墙角处被一面墙推出去后可能又压进另一面
-      for (let i = 0; i < list.length; i++){
-        const o = list[i];
-        const dx = fp.x - o.x, dz = fp.z - o.z;
-        const lx = o.c * dx - o.s * dz, lz = o.s * dx + o.c * dz;   // 世界 → 盒子局部
-        const px = lx - clamp(lx, -o.hx, o.hx), pz = lz - clamp(lz, -o.hz, o.hz);
-        const d2 = px * px + pz * pz;
-        if (d2 >= RAD * RAD) continue;
-        if (o.top !== false && prevY >= o.y1 + MIN_H - 1e-3){ if (o.y1 > floor) floor = o.y1; continue; }
-        if (fp.y >= o.y1 + MIN_H || fp.y < o.y0 - MIN_H) continue;   // 在盒子上方飞过，或从悬空的盒子（雨棚）底下走过
-        let nx, nz;
-        if (d2 > 1e-10){ const d = Math.sqrt(d2), k = (RAD - d) / d; nx = px * k; nz = pz * k; }
-        else {   // 圆心已经在盒子里：从最近的一边推出去
-          const ex = o.hx - Math.abs(lx), ez = o.hz - Math.abs(lz);
-          if (ex < ez){ nx = (ex + RAD) * (lx < 0 ? -1 : 1); nz = 0; } else { nx = 0; nz = (ez + RAD) * (lz < 0 ? -1 : 1); }
-        }
-        fp.x += o.c * nx + o.s * nz; fp.z += o.c * nz - o.s * nx;   // 局部 → 世界
-      }
-    }
-    return floor;
-  }
-  function clampBounds(){
-    fp.x = clamp(fp.x, BD.x0 + RAD, BD.x1 - RAD);
-    fp.z = clamp(fp.z, BD.z0 + RAD, BD.z1 - RAD);
-  }
-
-  // 进入自由视角：水平位置收进范围（全景时镜头在底座外面，落到离它最近的边上）、推出楼外，落到人眼高度；
-  // 朝向沿用当前镜头的水平朝向，抬平
+  // 进入自由视角：水平位置收进范围（全景时镜头在底座外面，落到离它最近的边上），找离它最近的能站的地方（不在楼里、不在水上），
+  // 落到人眼高度；朝向沿用当前镜头的水平朝向，抬平
   function startLand(instant){
     camera.getWorldDirection(V1);
     const yaw0 = Math.atan2(-V1.x, -V1.z), pitch0 = Math.asin(clamp(V1.y, -1, 1));
     yaw = yaw0; pitch = 0;
-    fp.set(clamp(camera.position.x, BD.x0 + 1, BD.x1 - 1), GROUND + EYE, clamp(camera.position.z, BD.z0 + 1, BD.z1 - 1));
-    for (let i = 0; i < 3; i++){ collide(fp.y); clampBounds(); }
-    floorY = GROUND; fv.set(0, 0, 0);
+    body.place(camera.position.x, camera.position.z);
+    fv.set(0, 0, 0);
     if (instant){
       land = null;
       applyFreeCamera(0);
@@ -257,34 +226,11 @@ export function createNav(app, def){
     if (il > 1){ ix /= il; iz /= il; }
     const lift = clamp(keys.u - keys.d + freeInput.lift, -1, 1);
     const run = (keys.run || freeInput.run) ? RUN : 1;
-    const hAbove = Math.max(0, fp.y - floorY - EYE);   // 飞得越高走得越快，俯瞰时不至于挪不动
-    const sp = WALK * run * (1 + hAbove / 12);
-    const sy = Math.sin(yaw), cy = Math.cos(yaw);
-    const tx = (ix * cy - iz * sy) * sp, tz = (-ix * sy - iz * cy) * sp;
-    const a = reduceMotion ? 1 : 1 - Math.exp(-dt * 10);
-    fv.x += (tx - fv.x) * a; fv.z += (tz - fv.z) * a;
-    if (lift){
-      fv.y += (lift * CLIMB * (run > 1 ? 2.5 : 1) * (1 + hAbove / 15) - fv.y) * a;
-    } else {
-      // 松开升降键时离人眼高度不到 0.35 m，就落回人眼高度；更低（蹲着看）或更高（飞着）就停在那里
-      const dy = floorY + EYE - fp.y;
-      fv.y = Math.abs(dy) < 0.35 ? dy * 5 : fv.y * (1 - a);
-    }
-    // 积分：一步不超过 0.3 m，快速移动时也不会穿过薄墙
-    const mx = fv.x * dt, mz = fv.z * dt, my = fv.y * dt;
-    const n = Math.min(8, Math.max(1, Math.ceil(Math.hypot(mx, mz) / 0.3)));
-    for (let i = 0; i < n; i++){
-      const py = fp.y;
-      fp.x += mx / n; fp.z += mz / n; fp.y += my / n;
-      floorY = collide(py);
-      clampBounds();
-      if (fp.y < floorY + MIN_H){ fp.y = floorY + MIN_H; if (fv.y < 0) fv.y = 0; }
-      if (fp.y > BD.yMax){ fp.y = BD.yMax; if (fv.y > 0) fv.y = 0; }
-    }
-    // 走路时镜头轻轻起伏（只在人眼高度、地面上）
+    body.move(dt, ix, iz, lift, run, yaw, reduceMotion);
+    // 走路时镜头轻轻起伏（只在人眼高度、能站的地面上）
     const hs = Math.hypot(fv.x, fv.z);
     let bob = 0;
-    if (!reduceMotion && Math.abs(fp.y - floorY - EYE) < 0.06){
+    if (!reduceMotion && body.sup && Math.abs(fp.y - body.floorY - EYE) < 0.06){
       bobT += dt * Math.min(hs, 9) * 2.4;
       bob = Math.sin(bobT) * 0.022 * Math.min(1, hs / WALK);
     }
@@ -384,7 +330,37 @@ export function createNav(app, def){
   }, { passive: false });
 
   const pos = new THREE.Vector3(), look = new THREE.Vector3();
+  // 漫游路线闭不闭合：def.roamLoop 给了就照它；没给时比较 u = 0 和 u → 1 两头的镜头位置和视线（相差 0.5 m 以内算闭合，直接接上）
+  const ROAM_FADE = 0.7;
+  const { smoothstep } = THREE.MathUtils;
+  let roamWrapped = false, closedRoam = null, fadeA = 0, fadeEl = null;
+  function roamClosed(){
+    if (closedRoam === null){
+      if (def.roamLoop != null) closedRoam = !!def.roamLoop;
+      else {
+        const p0 = new THREE.Vector3(), l0 = new THREE.Vector3(), p1 = new THREE.Vector3(), l1 = new THREE.Vector3();
+        def.roam(0, 0, p0, l0); def.roam(1 - 1e-6, 0, p1, l1);
+        closedRoam = p0.distanceTo(p1) < 0.5 && l0.sub(p0).normalize().dot(l1.sub(p1).normalize()) > 0.95;
+      }
+    }
+    return closedRoam;
+  }
+  // 盖在画面上的黑色蒙层（只盖画布，不盖按钮；不挡鼠标）
+  function setFade(a){
+    if (a === fadeA) return;
+    fadeA = a;
+    if (!fadeEl){
+      const host = renderer.domElement.parentNode;
+      if (!host) return;
+      fadeEl = document.createElement('div');
+      fadeEl.setAttribute('aria-hidden', 'true');
+      fadeEl.style.cssText = 'position:absolute;inset:0;background:#000;pointer-events:none;opacity:0';
+      host.appendChild(fadeEl);
+    }
+    fadeEl.style.opacity = String(a);
+  }
   function update(dt, T){
+    if (fadeA && state.mode !== 'roam') setFade(0);   // 漫游淡出时被切走（点了机位、自由视角、回全景）：蒙层立刻撤掉
     if (camera.aspect !== fitAspect){ fitAspect = camera.aspect; refit(); }
     stepViewOffset(dt);
     if (tween){
@@ -401,7 +377,14 @@ export function createNav(app, def){
     }
     if (state.mode === 'free'){ stepFree(dt); return; }
     if (state.mode === 'roam'){
-      roamU = (roamU + dt / (def.roamPeriod || 55)) % 1;
+      const per = def.roamPeriod || 55;
+      roamU += dt / per;
+      if (roamU >= 1){ roamU %= 1; roamWrapped = true; }
+      // 不闭合的路线走到头要跳回起点：最后 ROAM_FADE 秒淡到黑，在全黑时跳回去，再用 ROAM_FADE 秒淡入（第一圈开头不淡入）
+      if (!roamClosed()){
+        const f = Math.min(0.2, ROAM_FADE / per);
+        setFade(roamU > 1 - f ? smoothstep(roamU, 1 - f, 1) : roamWrapped && roamU < f ? 1 - smoothstep(roamU, 0, f) : 0);
+      }
       def.roam(roamU, T, pos, look);
       camera.position.copy(pos); camera.lookAt(look);
       return;
@@ -417,4 +400,194 @@ export function createNav(app, def){
     get tween(){ return tween; },
     on(k, f){ listeners[k].push(f); },
   };
+}
+
+/* ---------- 自由视角的身体：位置积分、碰撞盒、特殊地表 ----------
+ * 纯计算，不碰 DOM 和镜头（createNav 里用；scratch 的模拟脚本也直接调它，和页面里跑的是同一份代码）
+ * 人是半径 RAD 的竖直圆柱，眼睛在脚下地面以上 EYE。
+ * 碰撞盒 app.colliders（building.js 的 addCollider 登记）：绕 y 轴转过的竖直盒子 { x, z, c, s, hx, hz, y0, y1, top }。
+ *   圆和盒子在水平面上相交时沿最近点推出去，推力和墙垂直，贴着墙走就是沿墙滑动；
+ *   上一步还在盒顶 MIN_H 以上的（从上面落下来，或者迈上不到 1.1 m 的台基），盒顶当地面；top: false 的盒子只挡不站。
+ *   圆心已经进了盒子（被别的盒子挤进去）时，往上一步所在的那一侧推（看线段「上一步 → 现在」是从哪个面进来的），
+ *   不按「离得最近的一面」推：沿岸一串短板里最近的一面常常是侧面，会把人沿着岸推走
+ * 特殊地表 app.surfaceAt(x, z)（core.js 的 addSurface 登记，后登记的优先）：
+ *   walk 不是 false：脚下地面换成 s.y（汀步、台基、楼顶），可以比 groundY 低，眼高跟着走
+ *   walk: false：不能站（水面）。走路时这一步不迈过去，换个角度沿边滑；飞着（离地面高出 WALK_BAND 以上）可以飞过去，
+ *     但最低只能降到 max(groundY, s.y) + EYE + HOVER，那个高度只是下限，不算地面：不会落回人眼高度、不起伏，没有「隐形地板」；
+ *     盒顶能站的地方（比如用盒子做的台基）照样能站
+ * 每一小步水平不超过 STEP（比 RAD 小得多：跑步、低帧率时也穿不过 0.2 m 的薄板）；这一步走不过去时依次试偏 ±26°、±52°、±72°
+ *   的方向（沿着墙或水边滑），都不行就停在原地。推完还嵌在盒子里、或者被推出去 0.6 m 以上的，都算走不过去（不会被一串盒子接力推飞）
+ * 迈上、迈下台阶（地面高度变了不到 1.2 m）时，高度差记进 climb，每帧缓动补上，眼睛不会一下跳上去；蹲着走时也保持蹲着的高度 */
+// WALK、CLIMB：走、升降（米/秒），Shift 或摇杆拖出圈外时乘 RUN
+export const FREE = { EYE: 1.6, MIN_H: 0.5, RAD: 0.4, HOVER: 0.5, STEP: 0.15, WALK_BAND: 0.35, WALK: 3.2, CLIMB: 2.6, RUN: 3 };
+export function createFreeBody(app, BD){
+  const { EYE, MIN_H, RAD, HOVER, STEP, WALK_BAND, WALK, CLIMB } = FREE;
+  const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+  const GROUND = app.groundY ?? 0;
+  const fp = new THREE.Vector3(), fv = new THREE.Vector3();
+  // floorY：脚下的地面（不能站的地方记 max(groundY, 水面)）；sup：脚下能不能站；minY：最低能降到的高度；climb：还没补完的台阶高度
+  const body = { fp, fv, floorY: GROUND, sup: true, minY: GROUND + MIN_H, climb: 0, move, sub, settle, place };
+
+  let nCol = -1;
+  function prep(list){
+    if (list.length === nCol) return;
+    nCol = list.length;
+    for (const o of list) o.br = Math.hypot(o.hx, o.hz) + RAD;   // 外接圆半径加人的半径：先用它排除远处的盒子
+  }
+  function clampBounds(){
+    fp.x = clamp(fp.x, BD.x0 + RAD, BD.x1 - RAD);
+    fp.z = clamp(fp.z, BD.z0 + RAD, BD.z1 - RAD);
+  }
+  // 和碰撞盒：两遍推出（墙角处被一面墙推出去后可能又压进另一面），收进范围，第三遍只量：还嵌着多深（pen）、脚下最高的盒顶
+  // (px, pz, py)：这一小步之前的位置
+  // floorIn：圆心落在盒子里面的那些盒顶里最高的（水面上只认它：站在台基边上，身子可以探出去，圆心不能悬在水上）
+  let pen = 0, floorIn = -Infinity;
+  function boxes(px, pz, py){
+    const list = app.colliders;
+    let floor = -Infinity;
+    pen = 0; floorIn = -Infinity;
+    if (!list || !list.length){ clampBounds(); return floor; }
+    prep(list);
+    for (let pass = 0; pass < 3; pass++){
+      const measure = pass === 2;
+      if (measure) clampBounds();
+      floor = floorIn = -Infinity;
+      for (let i = 0; i < list.length; i++){
+        const o = list[i];
+        const dx = fp.x - o.x, dz = fp.z - o.z;
+        if (dx > o.br || -dx > o.br || dz > o.br || -dz > o.br) continue;
+        const lx = o.c * dx - o.s * dz, lz = o.s * dx + o.c * dz;   // 世界 → 盒子局部
+        const qx = lx - clamp(lx, -o.hx, o.hx), qz = lz - clamp(lz, -o.hz, o.hz);
+        const d2 = qx * qx + qz * qz;
+        if (d2 >= RAD * RAD) continue;
+        if (o.top !== false && py >= o.y1 + MIN_H - 1e-3){ if (o.y1 > floor) floor = o.y1; if (d2 === 0 && o.y1 > floorIn) floorIn = o.y1; continue; }
+        if (fp.y >= o.y1 + MIN_H || fp.y < o.y0 - MIN_H) continue;   // 在盒子上方飞过，或从悬空的盒子（雨棚）底下走过
+        if (measure){ const p = RAD - Math.sqrt(d2); if (p > pen) pen = p; continue; }
+        let nx, nz;
+        if (d2 > 1e-10){ const d = Math.sqrt(d2), k = (RAD - d) / d; nx = qx * k; nz = qz * k; }
+        else {
+          // 圆心在盒子里：往上一步所在的那一侧推。上一步在盒子外：取线段最后穿进来的那个面；上一步也在里面：取最近的一面
+          const ex = px - o.x, ez = pz - o.z, plx = o.c * ex - o.s * ez, plz = o.s * ex + o.c * ez;
+          const ox = Math.abs(plx) - o.hx, oz = Math.abs(plz) - o.hz;
+          let onX, sg;
+          if (ox > 0 || oz > 0){
+            onX = oz <= 0 ? true : ox <= 0 ? false : ox / (Math.abs(plx - lx) + 1e-9) > oz / (Math.abs(plz - lz) + 1e-9);
+            sg = (onX ? plx : plz) < 0 ? -1 : 1;
+          } else {
+            onX = o.hx - Math.abs(lx) < o.hz - Math.abs(lz);
+            sg = (onX ? lx : lz) < 0 ? -1 : 1;
+          }
+          if (onX){ nx = sg * (o.hx + RAD) - lx; nz = 0; } else { nx = 0; nz = sg * (o.hz + RAD) - lz; }
+        }
+        fp.x += o.c * nx + o.s * nz; fp.z += o.c * nz - o.s * nx;   // 局部 → 世界
+      }
+    }
+    return floor;
+  }
+  // 脚下：特殊地表和盒顶合起来
+  const R = { floor: GROUND, sup: true };
+  function ground(boxFloor){
+    const s = app.surfaceAt ? app.surfaceAt(fp.x, fp.z) : null;
+    if (!s || s.walk !== false){ R.floor = Math.max(s ? (s.y ?? GROUND) : GROUND, boxFloor); R.sup = true; }
+    else if (floorIn > -Infinity){ R.floor = floorIn; R.sup = true; }
+    else { R.floor = Math.max(GROUND, s.y ?? GROUND); R.sup = false; }
+  }
+  // 从 (px, pz) 水平挪 (mx, mz)（fp.y 已经是这一步之后的高度）：能不能这么走，能的话 fp 停在推完的位置、R 是脚下
+  function tryMove(px, pz, py, mx, mz, walking){
+    fp.x = px + mx; fp.z = pz + mz;
+    const bf = boxes(px, pz, py);
+    if (pen > 0.05) return false;
+    const ex = fp.x - px - mx, ez = fp.z - pz - mz;
+    if (ex * ex + ez * ez > 0.36) return false;
+    ground(bf);
+    if (!R.sup && (walking || fp.y < R.floor + EYE + HOVER - 0.25)) return false;
+    return true;
+  }
+  const ANG = [0.45, 0.9, 1.25].map(a => [Math.cos(a), Math.sin(a)]);
+  // 一小步：水平 (mx, mz)（长度不超过 STEP），竖直 my。返回真表示碰到了地面或下限（调用方把向下的速度清零）
+  function sub(mx, my, mz){
+    const px = fp.x, py = fp.y, pz = fp.z, f0 = body.floorY, s0 = body.sup;
+    const walking = s0 && py + body.climb - f0 - EYE < WALK_BAND;
+    fp.y = py + my;
+    let ok = tryMove(px, pz, py, mx, mz, walking);
+    for (let i = 0; !ok && i < ANG.length; i++){
+      const [c, s] = ANG[i];
+      for (let sg = 1; sg >= -1; sg -= 2){
+        fp.y = py + my;
+        if (tryMove(px, pz, py, (mx * c - mz * s * sg) * c, (mz * c + mx * s * sg) * c, walking)){ ok = true; break; }
+      }
+    }
+    if (!ok){
+      fp.y = py + my;
+      if (!tryMove(px, pz, py, 0, 0, walking)){ fp.x = px; fp.z = pz; R.floor = f0; R.sup = s0; }
+    }
+    if (walking && s0 && R.sup){ const d = R.floor - f0; if (d !== 0 && Math.abs(d) < 1.2) body.climb += d; }
+    body.floorY = R.floor; body.sup = R.sup;
+    if (R.sup){
+      body.minY = R.floor + MIN_H;
+      if (fp.y < body.minY){ fp.y = body.minY; return true; }
+    } else {
+      // 低于下限时不再往下；刚从低处飞进水面上空时差的那一点（最多 0.25 m）每小步补 3 cm，不跳
+      body.minY = R.floor + EYE + HOVER;
+      if (fp.y < body.minY){ fp.y = Math.min(body.minY, Math.max(fp.y, py) + 0.03); if (body.climb < 0) body.climb = 0; return true; }
+    }
+    return false;
+  }
+  // 每帧积分完：台阶高度差缓动补上（k 是这一帧补上的比例）
+  function settle(k){
+    if (!body.climb) return;
+    const d = body.climb * k;
+    fp.y += d; body.climb -= d;
+    if (Math.abs(body.climb) < 1e-4){ fp.y += body.climb; body.climb = 0; }
+  }
+  // 一帧：输入 → 速度 → 分小步积分。ix 右、iz 前、lift 升（−1–1），run 加速倍数，yaw 朝向（前是 (−sin, −cos)），reduce 为真时不缓动
+  function move(dt, ix, iz, lift, run, yaw, reduce){
+    const hAbove = Math.max(0, fp.y - body.floorY - EYE);   // 飞得越高走得越快，俯瞰时不至于挪不动
+    const sp = WALK * run * (1 + hAbove / 12);
+    const sy = Math.sin(yaw), cy = Math.cos(yaw);
+    const tx = (ix * cy - iz * sy) * sp, tz = (-ix * sy - iz * cy) * sp;
+    const a = reduce ? 1 : 1 - Math.exp(-dt * 10);
+    fv.x += (tx - fv.x) * a; fv.z += (tz - fv.z) * a;
+    if (lift){
+      fv.y += (lift * CLIMB * (run > 1 ? 2.5 : 1) * (1 + hAbove / 15) - fv.y) * a;
+    } else {
+      // 松开升降键时离人眼高度不到 WALK_BAND（台阶还没补完的那一截不算），就落回人眼高度；更低（蹲着看）或更高（飞着）就停在那里。
+      // 脚下不能站（水面上空）时没有人眼高度可落，只是慢慢停住
+      const dy = body.floorY + EYE - (fp.y + body.climb);
+      fv.y = (body.sup && Math.abs(dy) < WALK_BAND) ? dy * 5 : fv.y * (1 - a);
+    }
+    // 一小步水平不超过 STEP，跑步、飞得快、帧率低时也不会穿过薄墙
+    const mx = fv.x * dt, mz = fv.z * dt, my = fv.y * dt;
+    const n = Math.min(64, Math.max(1, Math.ceil(Math.hypot(mx, mz) / STEP)));
+    for (let i = 0; i < n; i++){
+      if (sub(mx / n, my / n, mz / n) && fv.y < 0) fv.y = 0;
+      if (fp.y > BD.yMax){ fp.y = BD.yMax; if (fv.y > 0) fv.y = 0; }
+    }
+    settle(reduce ? 1 : Math.min(1, dt * 10));
+  }
+  // 进入自由视角时找落脚点：(x, z) 收进范围后，由近到远（8 m 内，每圈 0.5 m）找第一个能站、不在楼里、离地不到 1.1 m 的地方，
+  // 落到人眼高度；8 m 内都没有（比如池子正中）就推出楼外，悬在水面上方的下限高度
+  function place(x, z){
+    const x0 = clamp(x, BD.x0 + 1, BD.x1 - 1), z0 = clamp(z, BD.z0 + 1, BD.z1 - 1);
+    body.climb = 0;
+    for (let r = 0; r <= 8.01; r += 0.5){
+      const n = r ? Math.round(r * 6) + 6 : 1;
+      for (let k = 0; k < n; k++){
+        const a = k / n * Math.PI * 2;
+        fp.y = GROUND + EYE;
+        if (tryMove(x0 + Math.cos(a) * r, z0 + Math.sin(a) * r, fp.y, 0, 0, true) && R.floor <= GROUND + EYE - MIN_H){
+          body.floorY = R.floor; body.sup = true; body.minY = R.floor + MIN_H; fp.y = R.floor + EYE;
+          return;
+        }
+      }
+    }
+    fp.set(x0, GROUND + EYE, z0);
+    let bf = -Infinity;
+    for (let i = 0; i < 3; i++) bf = boxes(fp.x, fp.z, fp.y);
+    ground(bf);
+    body.floorY = R.floor; body.sup = R.sup;
+    body.minY = R.sup ? R.floor + MIN_H : R.floor + EYE + HOVER;
+    fp.y = R.sup ? R.floor + EYE : body.minY;
+  }
+  return body;
 }

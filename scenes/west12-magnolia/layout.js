@@ -13,9 +13,10 @@
 import { THREE, C, R, rr, gauss, mulberry32, toon, mesh, tmp } from '../../engine/ctx.js';
 import { state, cur } from '../../engine/season.js';
 import { footprintBuilding } from '../../engine/footprint.js';
+import { addCollider } from '../../engine/building.js';
 import { plantMagnolias, petalCarpet } from '../../engine/magnolia.js';
 import { plantCamphors } from '../../engine/camphor.js';
-import { lanternLamp, bench, bike, scooter, photographer, person, shuttle, addLampPools, walker } from '../../engine/props.js';
+import { lanternLamp, bench, bike, scooter, photographer, person, shuttle, addLampPools, walker, zLoop, setFade } from '../../engine/props.js';
 import OSM from './osm.json';
 
 export const GROUND_Y = 0.12;
@@ -92,6 +93,39 @@ function streetBox(app, mat, off0, off1, z0, z1, y0, y1, cast = true){
   app.world.add(m); return m;
 }
 
+// 顺着街道的竖直碰撞盒（自由视角）：横断面 off0–off1、z0–z1，盒子转到街道方向（局部 z 沿 (K, 1)）
+const ROT_K = Math.atan(K), COS_K = Math.cos(ROT_K);
+function streetCollider(app, off0, off1, z0, z1, y1, top = false){
+  const zc = (z0 + z1) / 2;
+  return addCollider(app, { x: sx((off0 + off1) / 2, zc), z: zc, rotY: ROT_K, hx: (off1 - off0) / 2 * COS_K, hz: (z1 - z0) / 2 / COS_K, y1, top });
+}
+// 正门、侧门门口的三级台阶（footprint.js 的 emitEntrance 画的：第 k 级宽 w-0.4-0.3k，顶面 0.42-0.12k，伸出墙 d+0.2+0.45k）
+// 登记成能站的地表，自由视角走上台阶、站到雨棚下时眼高跟着台阶走。后登记的优先，所以从最外一级（最低）往里登记
+function entranceSteps(app, edges, list){
+  for (const en of list){
+    let e = null, bd = Infinity;   // 离门口最近的外墙（和 footprint.js 的 nearestFace 一样）
+    for (const f of edges){
+      if (!f.outer) continue;
+      const dx = f.b[0] - f.a[0], dz = f.b[1] - f.a[1];
+      const t = THREE.MathUtils.clamp(((en.at[0] - f.a[0]) * dx + (en.at[1] - f.a[1]) * dz) / (f.len * f.len), 0, 1);
+      const d = Math.hypot(en.at[0] - f.a[0] - dx * t, en.at[1] - f.a[1] - dz * t);
+      if (d < bd){ bd = d; e = f; }
+    }
+    const [nx, nz] = e.n, [mx, mz] = e.mid;
+    const u0 = (en.at[0] - mx) * nz - (en.at[1] - mz) * nx;
+    for (let k = 2; k >= 0; k--){
+      const hw = (en.w - 0.4 - k * 0.3) / 2, out = en.depth + 0.2 + k * 0.45;
+      // 外接框：台阶四个角
+      const cs = [[-hw, 0], [hw, 0], [-hw, out], [hw, out]].map(([u, n]) => [mx + nz * (u0 + u) + nx * n, mz - nx * (u0 + u) + nz * n]);
+      const box = [Math.min(...cs.map(c => c[0])), Math.max(...cs.map(c => c[0])), Math.min(...cs.map(c => c[1])), Math.max(...cs.map(c => c[1]))];
+      app.addSurface({ name: `entrance-step-${k}`, y: 0.42 - k * 0.12, walk: true, box, inside: (x, z) => {
+        const dx = x - mx, dz = z - mz, u = dx * nz - dz * nx - u0, n = dx * nx + dz * nz;
+        return n >= 0 && n <= out && u >= -hw && u <= hw;
+      } });
+    }
+  }
+}
+
 export function build(app){
   const { world } = app;
   const { M, Q, P, S } = tmp;
@@ -128,16 +162,20 @@ export function build(app){
   prism(app, [[stripW(PATH_Z - 1.2) - 6.2, PATH_Z - 1.2], [sx(0.1, PATH_Z - 1.2), PATH_Z - 1.2], [sx(0.1, PATH_Z + 1.2), PATH_Z + 1.2], [stripW(PATH_Z + 1.2) - 6.2, PATH_Z + 1.2]], paveMat, 0.175, 0.2);
 
   /* ---------- 西十二楼：OSM 真实轮廓 ---------- */
-  footprintBuilding(app, {
+  const hall = footprintBuilding(app, {
     rings: BLDG, floors: 5, floorH: 3.9, seed: 1212, style: 'hall',
-    entrance: [{ at: ENTRY, w: 9.5, depth: 3.6, name: '西十二楼' }, { at: [-18.0, PATH_Z], w: 5, depth: 2.4 }],
+    entrance: [{ at: ENTRY, w: 9.5, depth: 3.6, name: '西十二楼' }, { at: [-18.0, PATH_Z], w: 5, depth: 2.4 }],   // 和下面 ENTRANCES 一致
     stairs: [{ at: [-12.3, 24], w: 5.2, out: 1.2, extra: 1 }, { at: [-11.5, 58], w: 5.2, out: 1.2, extra: 1 }],
   });
+
+  const ENTRANCES = [{ at: ENTRY, w: 9.5, depth: 3.6 }, { at: [-18.0, PATH_Z], w: 5, depth: 2.4 }];
+  entranceSteps(app, hall.edges, ENTRANCES);
 
   /* ---------- 绿篱和球形灌木 ---------- */
   const hedgeMat = toon('#62a84b'), ballMat = toon('#4f8f3f');
   const GOLD = C('#c9b43c');
-  for (const [z0, z1] of [[STRIP_Z[0], PATH_Z - 1.6], [PATH_Z + 1.6, STRIP_Z[1]], [70.5, Z1 - 0.3]]) streetBox(app, hedgeMat, HEDGE[0], HEDGE[1], z0, z1, 0.16, 0.16 + 0.85);
+  const HEDGES = [[STRIP_Z[0], PATH_Z - 1.6], [PATH_Z + 1.6, STRIP_Z[1]], [70.5, Z1 - 0.3]];
+  for (const [z0, z1] of HEDGES) streetBox(app, hedgeMat, HEDGE[0], HEDGE[1], z0, z1, 0.16, 0.16 + 0.85);
   const balls = [], brnd = mulberry32(31), br = (a, b) => a + (b - a) * brnd();
   for (const [z0, z1] of [[STRIP_Z[0] + 1, STRIP_Z[1]], [71, Z1 - 1]]){
     for (let z = z0; z < z1; z += br(6.0, 8.0)){
@@ -221,28 +259,30 @@ export function build(app){
   /* ---------- 停车带：一排排电动车和单车，车头朝路 ---------- */
   const scooterCols = ['#ece9e2', '#2b2b2b', '#9cc3d9', '#ece9e2', '#e8a3b5', '#8a8f96', '#d94f45', '#ece9e2', '#3a3f4a'];
   let k = 0;
+  const parked = [];   // 停着的车的 z（自由视角碰撞用，见下面）
   for (let z = Z0 + 1.2; z < Z1 - 1; z += rr(0.68, 0.85)){
     if (z > 29 && z < 53) { z = 53; continue; }                            // 正门前不停车
     if (Math.abs(z - PATH_Z) < 2.0) { z = PATH_Z + 2.0; continue; }
     const busy = z > STRIP_Z[0] - 6 && z < STRIP_Z[1] + 3;                  // 玉兰那段停得满，别处稀一点
     if (R() < (busy ? 0.16 : 0.62)){ z += rr(0.6, 2.0); continue; }
     const v = R() < 0.24 ? bike(['#2f2f2f', '#f2c230', '#3f7cc8', '#f2c230'][k % 4], true) : scooter(scooterCols[k % scooterCols.length]);
-    v.position.set(sx(rr(1.05, 1.4), z), GROUND_Y, z);
+    v.position.set(sx(rr(1.05, 1.4), z), GROUND_Y + 0.006, z);   // 停车带铺装顶面比 GROUND_Y 高 6 mm，车轮贴在它上面
     v.rotation.y = Math.PI / 2 + rr(-0.22, 0.22);
-    world.add(v); k++;
+    world.add(v); k++; parked.push(z);
   }
 
   /* ---------- 人：树下拍花的、在花下站着的、路上走的、骑车的 ---------- */
   // 站在绿地上的人都放在草地顶面（0.16）上；拍照的人朝着对面摆姿势的人，摆姿势的人大致朝着镜头
   const at = (off, z) => [sx(off, z), z];
   const faceTo = (a, b) => Math.atan2(sx(b[0], b[1]) - sx(a[0], a[1]), b[1] - a[1]);   // 朝向 (sin r, cos r) 从 a 指向 b（off, z）
+  const standing = [];   // 站着不动的人（自由视角碰撞用）
   const PH1 = [-2.2, 6.8], PO1 = [-5.7, 8.4], PH3 = [-2.9, -26.0], PO3 = [-5.5, -23.6];
   for (const [c, p, [off, z], r, pose] of [['#2c2c30', '#3b3f4a', PH1, faceTo(PH1, PO1), 'stand'], ['#e9e2d4', '#2f3340', [-1.9, -15.6], -1.9, 'crouch'],
     ['#3a3f4a', '#25262b', PH3, faceTo(PH3, PO3), 'stand'], ['#c6d7e8', '#2b2b30', [-2.8, 1.0], -0.9, 'stand']]){
-    const [x, zz] = at(off, z); photographer(app, c, p, x, zz, r, pose).position.y = 0.16;
+    const [x, zz] = at(off, z); photographer(app, c, p, x, zz, r, pose, { y: 0.16 }); standing.push([x, zz]);
   }
   for (const [c, p, off, z, r] of [['#f3c9d4', '#e9e4da', ...PO1, faceTo(PO1, PH1) - 0.35], ['#ffffff', '#3b4a6b', ...PO3, faceTo(PO3, PH3) - 0.3], ['#d9b8a0', '#2e2e33', -5.3, 3.0, 2.2], ['#e9e4da', '#5a4a3a', -5.9, -34.6, 1.5]]){
-    const g = person(app, c, p); const [x, zz] = at(off, z); g.position.set(x, 0.16, zz); g.rotation.y = r;
+    const [x, zz] = at(off, z); person(app, c, p, 'stand', { x, z: zz, y: 0.16, rotY: r }); standing.push([x, zz]);
   }
   // 走路的人：骨骼步态（people.js 的 walker），推车的人手扶车把，车挂在他的 group 里。各条道互不相交，同一条道上的人同向同速：
   //   路北半边（off 4.8）：两个推车的，往东（-z）走，车在路中线一侧（5.28）——停车带外的路边（off 2.9–3.7）留给漫游镜头和 01、03 机位
@@ -281,21 +321,19 @@ export function build(app){
   };
   const car = shuttle(app);
   let carZ = 20;
-  // 路上、人行道上的人和车从底座一头走出去、另一头走进来：在两头 2.5 m 里缩小淡出（东头在 01 机位身后）
-  const ZMIN = Z0 + 1.5, ZMAX = Z1 - 1, ZSPAN = ZMAX - ZMIN;
-  const wrapZ = (z) => ((z - ZMIN) % ZSPAN + ZSPAN) % ZSPAN + ZMIN;
-  const edgeFade = (z) => THREE.MathUtils.clamp(Math.min(z - ZMIN, ZMAX - z) / 2.5, 0, 1);
+  // 路上、人行道上的人和车从底座一头走出去、另一头走进来：在两头 3 m 里淡出（透明度，不缩放；东头在 01 机位身后）
+  const loop = zLoop(Z0 + 1.5, Z1 - 1);
   const carYaw = Math.PI + Math.atan(K);
   app.onUpdate((dt) => {
-    carZ = wrapZ(carZ - dt * 2.2);   // 往东（-z）开，走南侧车道
-    car.position.set(sx(7.5, carZ), 0.08, carZ); car.rotation.y = carYaw; car.scale.setScalar(Math.max(edgeFade(carZ), 0.001));
+    carZ = loop.wrap(carZ - dt * 2.2);   // 往东（-z）开，走南侧车道
+    car.position.set(sx(7.5, carZ), 0.08, carZ); car.rotation.y = carYaw; setFade(car, loop.alpha(carZ));
     for (const w of walkers){
-      w.z = wrapZ(w.z + w.dir * w.speed * dt);
+      w.z = loop.wrap(w.z + w.dir * w.speed * dt);
       const g = w.w.group;
       const y = w.off > ROAD[0] && w.off < ROAD[1] ? 0.08 : GROUND_Y;
       g.position.set(sx(w.off, w.z), y, w.z);
       g.rotation.y = (w.dir > 0 ? 0 : Math.PI) + Math.atan(K);
-      g.scale.setScalar(Math.max(edgeFade(w.z), 0.001));
+      setFade(g, loop.alpha(w.z));
       w.w.step(dt, w.speed);
     }
     // 楼前铺装上的人：走到头绕小圈掉头，再往回走。掉头和直走都按 fw.speed 前进、按同一速度迈步
@@ -324,6 +362,57 @@ export function build(app){
     }
     fw.w.step(dt, fw.speed);
   });
+
+  /* ---------- 自由视角碰撞（楼、楼梯间、雨棚由 footprintBuilding 登记）----------
+   * 自由视角的人是半径 0.4 m 的圆柱。盒顶比人眼低 0.5 m 以上时会被当成能踩上去的台阶，所以矮东西（绿篱、灌木球、长椅、停着的车）
+   * 的盒子都拉到 1.3 m、top: false：站着走过不去，也踩不上去。
+   * 宽的 top: false 盒子从正上方降下来会卡在里面（往哪边推都超过 0.6 m），两个挨得很近的盒子之间的窄缝也会，所以绿篱、绿篱边的灌木球、
+   * 停车带另外登记成不能站的地表（walk: false，范围比盒子再宽出人的半径 0.4 m，盖住窄缝）：飞过去可以，但最低只能降到 groundY + 2.1 m，
+   * 降不进去。细的东西（树干、灯杆、人、长椅）盒子窄，不会卡；西段草地上的大灌木球孤零零的，盒顶 top: true（落上去站在球顶，不卡）
+   * 地表的 y 都是 groundY 附近：飘落的花瓣落进这些范围时贴着地面（或藏在绿篱里）停一会再消失，不会悬在半空 */
+  for (const t of PLAN.mags) addCollider(app, { x: t.x, z: t.z, hx: 0.25, hz: 0.25, y1: t.y + 1.5 * t.h / 9, top: false });     // 玉兰树干（1.4–2 m 处分枝）
+  for (const t of [...PLAN.cams, ...PLAN.more]) addCollider(app, { x: t.x, z: t.z, hx: 0.3, hz: 0.3, y1: t.y + t.h * 0.26, top: false });   // 香樟树干（半径 0.34–0.4）
+  for (const [x, z] of PLAN.lamps) addCollider(app, { x, z, hx: 0.25, hz: 0.25, y1: 4.4, top: false });
+  for (const z of [-38, -3]) addCollider(app, { x: stripW(z) - 0.9, z, hx: 0.3, hz: 0.95, y1: 1.3, top: false });
+  for (const [x, z] of standing) addCollider(app, { x, z, hx: 0.3, hz: 0.3, y1: 1.9, top: false });
+  const PAD = 0.4;
+  // 绿篱
+  for (const [z0, z1] of HEDGES) streetCollider(app, HEDGE[0], HEDGE[1], z0, z1, 1.3);
+  const hz0 = Math.min(...HEDGES.flat()) - PAD, hz1 = Math.max(...HEDGES.flat()) + PAD;
+  app.addSurface({ name: 'hedge', y: GROUND_Y, walk: false, box: [sx(HEDGE[0] - PAD, hz0), sx(HEDGE[1] + PAD, hz1), hz0, hz1],
+    inside: (x, z) => { const o = x - sx(0, z); return o > HEDGE[0] - PAD && o < HEDGE[1] + PAD && HEDGES.some(([a, b]) => z > a - PAD && z < b + PAD); } });
+  // 灌木球
+  const small = [];
+  for (const [x, z, r] of balls){
+    if (r > 1) addCollider(app, { x, z, hx: r * 0.8, hz: r * 0.8, y1: 0.16 + r * 1.72 });
+    else { addCollider(app, { x, z, hx: r * 0.8, hz: r * 0.8, y1: 1.3, top: false }); small.push([x, z, r * 0.8 + PAD]); }
+  }
+  if (small.length) app.addSurface({ name: 'shrub', y: GROUND_Y, walk: false,
+    box: [Math.min(...small.map(b => b[0] - b[2])), Math.max(...small.map(b => b[0] + b[2])), Math.min(...small.map(b => b[1] - b[2])), Math.max(...small.map(b => b[1] + b[2]))],
+    inside: (x, z) => small.some(([bx, bz, h]) => Math.abs(x - bx) < h && Math.abs(z - bz) < h) });
+  // 停车带上的车：挨着停（间隔不到 1.3 m）的并成一段，每段一个盒子（车身横在 off 0.3–2.0）
+  const rows = [];
+  for (let i = 0; i < parked.length;){
+    let j = i;
+    while (j + 1 < parked.length && parked[j + 1] - parked[j] < 1.3) j++;
+    streetCollider(app, 0.3, 2.0, parked[i] - 0.45, parked[j] + 0.45, 1.3);
+    rows.push([parked[i] - 0.45 - PAD, parked[j] + 0.45 + PAD]);
+    i = j + 1;
+  }
+  if (rows.length) app.addSurface({ name: 'parked', y: GROUND_Y + 0.006, walk: false, box: [sx(0.3 - PAD, rows[0][0]), sx(2.0 + PAD, rows.at(-1)[1]), rows[0][0], rows.at(-1)[1]],
+    inside: (x, z) => {
+      const o = x - sx(0, z);
+      if (o < 0.3 - PAD || o > 2.0 + PAD) return false;
+      let lo = 0, hi = rows.length - 1;   // rows 按 z 排好了：二分找最后一段起点不超过 z 的
+      while (lo < hi){ const m = (lo + hi + 1) >> 1; if (rows[m][0] <= z) lo = m; else hi = m - 1; }
+      return z >= rows[lo][0] && z <= rows[lo][1];
+    } });
+  { // 老子像：石基座（0.3 m 高）和须弥座（顶面 1.92 m）都能踩上去，立像本身挡人（盒子收在袍子里，从正上方降下来也卡不住）
+    const [lx, lz] = feat('n13360719876').point;
+    addCollider(app, { x: lx, z: lz, hx: 1.6, hz: 1.6, y1: GROUND_Y + 0.3 });
+    addCollider(app, { x: lx, z: lz, hx: 0.95, hz: 0.95, y1: GROUND_Y + 1.92 });
+    addCollider(app, { x: lx, z: lz, hx: 0.5, hz: 0.5, y1: GROUND_Y + 4.75, top: false });
+  }
 
   /* ---------- 阴影相机 ----------
    * 引擎的阴影相机罩住原点周围 ±58 m，这个场景有 116 × 202 m（整栋楼都在里面）。全景时把阴影相机挪到场景中心、放大到罩住整个底座；

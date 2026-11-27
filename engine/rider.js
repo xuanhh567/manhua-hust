@@ -2,7 +2,7 @@
 // 人的零件按顶点色合成一个网格（同样衣服颜色的人共用几何）；腿在顶点着色器里按曲柄角度现算（两段骨骼的 IK），
 // 每帧只改一个 uniform，不重算几何，也不多占 draw call。车身沿局部 z，车头朝 +z
 import { THREE, toon, mesh } from './ctx.js';
-import { bike } from './props.js';
+import { bike, BIKE_LIFT } from './props.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 const SKIN = '#f1c9a5', HAIR = '#2b2422', SHOE = '#2a2626';
@@ -103,12 +103,13 @@ function riderDepth(U){
   return m;
 }
 
-// 返回 Group（车加人），由调用方摆放和移动；g.pedal(角度) 设曲柄角（弧度），每帧调用
+// 返回 Group（车加人），车轮最低点在 y = 0（放在地面高度上即可，不用再抬），由调用方摆放和移动；g.pedal(角度) 设曲柄角（弧度），每帧调用
 export function rider(app, coat, pants, bikeColor = '#f2c230', basket = true){
   const g = bike(bikeColor, basket);
   const U = { value: 0 };
   const body = mesh(riderGeo(coat, pants), riderMat(U), true, true);
   body.customDepthMaterial = riderDepth(U);
+  body.position.y = BIKE_LIFT;   // bike() 整车抬了 BIKE_LIFT（车轮最低点贴地），人跟着车座、车把一起抬
   g.add(body);
   g.pedal = (a) => { U.value = a; };
   app.world.add(g);

@@ -10,7 +10,8 @@
 import { THREE, C, R, rr, gauss, mulberry32, toon, mesh, tmp } from '../../engine/ctx.js';
 import { plantCamphors } from '../../engine/camphor.js';
 import { leafCarpet } from '../../engine/ginkgo.js';
-import { lanternLamp, scooter, person, addLampPools } from '../../engine/props.js';
+import { lanternLamp, scooter, person, addLampPools, setFade } from '../../engine/props.js';
+import { walker } from '../../engine/people.js';
 import { createStreet, Batch, storeLights, ringEdges } from '../../engine/storefront.js';
 import { wetGround, setWet, addReflector } from '../../engine/wet.js';
 import { createRain, weatherButton, weather, precipOn } from '../../engine/rain.js';
@@ -54,44 +55,13 @@ function flatPoly(app, poly, mat, y){
   const g = new THREE.ShapeGeometry(s); g.rotateX(-Math.PI / 2); g.translate(0, y, 0);
   const m = mesh(g, mat, false, true); app.world.add(m); return m;
 }
-// 自由视角的碰撞（engine/building.js 的 addCollider 登记旋转过的竖直盒子）：
-//   每条边（skip(a, b) 为真的跳过）沿墙内侧登记一块 0.3 m 厚的墙，外表面正好在轮廓上，斜边、斜端也贴得上；
-//   里面再沿最长边的方向切成一条条薄片，每片取片两头截面的交集（只会往里收，不会伸出轮廓），楼顶可以站；
-//   斜着的端边那一片会缺一个三角，所以片要切得薄（0.3 m）：缺口最宽也就一片厚，加上墙的 0.3 m，放不下半径 0.4 m 的镜头
-function polyColliders(app, poly, step, y1, { top = true, skip = null } = {}){
-  const T = 0.15;
-  const inside = (x, z) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++){ const [xi, zi] = poly[i], [xj, zj] = poly[j]; if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c; } return c; };
-  let best = 0, ux = 0, uz = 1;
-  for (let i = 0; i < poly.length; i++){
-    const a = poly[i], b = poly[(i + 1) % poly.length], l = Math.hypot(b[0] - a[0], b[1] - a[1]);
-    if (l < 1e-6) continue;
-    if (l > best){ best = l; ux = (b[0] - a[0]) / l; uz = (b[1] - a[1]) / l; }
-    if (skip && skip(a, b)) continue;
-    const ex = (b[0] - a[0]) / l, ez = (b[1] - a[1]) / l, mx = (a[0] + b[0]) / 2, mz = (a[1] + b[1]) / 2;
-    const k = inside(mx - ez * 0.05, mz + ex * 0.05) ? 1 : -1;   // 朝里的法线 k·(-ez, ex)
-    addCollider(app, { x: mx - k * ez * T, z: mz + k * ex * T, rotY: Math.atan2(ex, ez), hx: T, hz: l / 2 + T, y1, top });
-  }
-  const rotY = Math.atan2(ux, uz), c = Math.cos(rotY), s = Math.sin(rotY);
-  const loc = poly.map(([x, z]) => [c * x - s * z, s * x + c * z]);   // 世界 → 盒子局部（和 nav.js 的 collide 一致）
-  const lz = loc.map(p => p[1]), z0 = Math.min(...lz), z1 = Math.max(...lz);
-  const cut = (zc) => {
-    const xs = [];
-    for (let i = 0; i < loc.length; i++){
-      const a = loc[i], b = loc[(i + 1) % loc.length];
-      if ((a[1] - zc) * (b[1] - zc) > 0 || a[1] === b[1]) continue;
-      xs.push(a[0] + (b[0] - a[0]) * (zc - a[1]) / (b[1] - a[1]));
-    }
-    return xs.length < 2 ? null : [Math.min(...xs), Math.max(...xs)];
-  };
-  const n = Math.max(1, Math.ceil((z1 - z0) / step)), h = (z1 - z0) / n;
-  for (let k = 0; k < n; k++){
-    const za = z0 + k * h + 1e-3, zb = z0 + (k + 1) * h - 1e-3, A = cut(za), B = cut(zb);
-    if (!A || !B) continue;
-    const x0 = Math.max(A[0], B[0]), x1 = Math.min(A[1], B[1]);
-    if (x1 - x0 < 0.05) continue;
-    const xc = (x0 + x1) / 2, zc = (za + zb) / 2;
-    addCollider(app, { x: c * xc + s * zc, z: -s * xc + c * zc, rotY, hx: (x1 - x0) / 2, hz: (zb - za) / 2, y1, top });
-  }
+// 和 engine/umbrella.js 里同一个字符串散列：不撑伞的人和撑伞时长得一样
+const seedOf = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return (h >>> 0) % 100000; };
+// 点在不在多边形里（奇偶规则）
+function inPoly(x, z, poly){
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++){ const [xi, zi] = poly[i], [xj, zj] = poly[j]; if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c; }
+  return c;
 }
 
 export function build(app){
@@ -111,11 +81,8 @@ export function build(app){
   const lawnMat = toon('#8fca68');
   for (const f of OSM.features) if (f.kind === 'green') for (const r of f.rings){ const p = clipRect(r); if (p.length > 2) flatPoly(app, p, lawnMat, GROUND_Y + 0.015); }
   const waterMat = toon('#3f6f86');
-  wetGround(waterMat, { tile: [0, 0], puddle: 1.0, stretch: 1.2 });
-  // 河面不积雪（武汉冬天河不结冰）：wetGround 的积雪混色对所有湿地面材质统一生效，这里在它后面把河面那一行去掉
-  { const prev = waterMat.onBeforeCompile, prevKey = waterMat.customProgramCacheKey.bind(waterMat);
-    waterMat.onBeforeCompile = function(sh, r){ prev.call(this, sh, r); sh.fragmentShader = sh.fragmentShader.replace('mix(diffuseColor.rgb, uSnowCol, uSnowCover * (1.0 - 0.5 * wetPud))', 'diffuseColor.rgb'); };
-    waterMat.customProgramCacheKey = function(){ return prevKey() + '|noSnow'; }; }
+  // 河面不积雪（武汉冬天河不结冰）：snow:false 时 wetGround 不混积雪色
+  wetGround(waterMat, { tile: [0, 0], puddle: 1.0, stretch: 1.2, snow: false });
   const river = clipRect(OSM.features.find(f => f.id === RIVER).rings[0]);
   flatPoly(app, river, waterMat, GROUND_Y + 0.02);
   // 河岸：一道矮石栏（底座边上裁出来的边不算岸）；自由视角走不进河面
@@ -130,8 +97,11 @@ export function build(app){
     kb.position.set((a[0] + b[0]) / 2, GROUND_Y + 0.25, (a[1] + b[1]) / 2); kb.rotation.y = -Math.atan2(b[1] - a[1], b[0] - a[0]);
     world.add(kb);
   }
-  // 河面上登记一层 2 m 高的「水面」：站在地上（眼高 1.6 m）走不进去；飞到 2.5 m 以上可以从河上空飞过，往下降最低停在离水面 2.5 m 处
-  polyColliders(app, river, 0.4, 2.0, { skip: clipped });
+  // 河面登记成不能站的地表（engine/core.js 的 addSurface）：自由视角走到岸边就沿岸滑开，飞过去可以，但降不到水面上；
+  // 飘落物落到水面就漂着化掉
+  { let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (const [x, z] of river){ x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
+    app.addSurface({ name: 'river', y: GROUND_Y + 0.02, walk: false, box: [x0, x1, z0, z1], inside: (x, z) => inPoly(x, z, river) }); }
 
   /* ---------- 楼：照 OSM 轮廓拉起来，楼高按实拍估 ---------- */
   const st = createStreet(app);
@@ -142,8 +112,7 @@ export function build(app){
   st.prism(BLD.C, 5.8, { wall: '#3e4045', cornice: '#2e3034', roof: '#55575b' });
   st.prism(BLD.D, 8.0, { wall: '#ddd5c4', windows: upper(4.8, 1, { skip: [1] }) });
   st.prism(BLD.E, 11.0, { wall: '#ece8df', windows: upper(4.8, 2, { lit: 0.6, skip: [1] }) });
-  // 自由视角不穿楼（storefront 的 prism 不登记碰撞，这里按轮廓补上），楼顶可以站
-  for (const [k, h] of [['A', 12.6], ['B', 8.4], ['C', 5.8], ['D', 8.0], ['E', 11.0]]) polyColliders(app, BLD[k], 0.3, h);
+  // 自由视角不穿楼、楼顶能站：prism 自己按轮廓登记（engine/storefront.js 的 prismColliders）
 
   const eA = ringEdges(BLD.A), eB = ringEdges(BLD.B), eC = ringEdges(BLD.C), eD = ringEdges(BLD.D), eE = ringEdges(BLD.E);
   // 在某条边上从起点量 t 米处开一间宽 w 的店
@@ -200,10 +169,13 @@ export function build(app){
   const bankZ = (x) => { let z = -Infinity; for (let i = 0; i < river.length; i++){ const a = river[i], b = river[(i + 1) % river.length]; if (a[0] === b[0] || (a[0] - x) * (b[0] - x) > 0) continue; z = Math.max(z, a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0])); } return z; };
   for (const x of [-44, -32, -20, -8, 4, 16]) trees.push({ x, y: GROUND_Y, z: bankZ(x) + 3.0 + rr(-0.4, 0.4), h: rr(9, 11), r: rr(3.4, 4.0), lean: [0, 0] });
   plantCamphors(app, trees);
-  for (const t of trees) addCollider(app, { x: t.x, z: t.z, hx: 0.3, hz: 0.3, y1: 3.5, top: false });   // 自由视角不穿树干
+  // 自由视角不穿树干（树干根部半径 0.24–0.31 m）：盒子半宽 0.19 m 加上人的半径 0.4 m，眼睛离树干还有近 0.3 m；
+  //   盒子细，从树冠上方降下来正好落在树干上时推到旁边不到 0.6 m（盒子再粗就推不出去，会卡在树干里）
+  for (const t of trees) addCollider(app, { x: t.x, z: t.z, hx: 0.19, hz: 0.19, y1: 3.5, top: false });
   const scooterCols = ['#ece9e2', '#2b2b2b', '#9cc3d9', '#ece9e2', '#e8a3b5', '#8a8f96', '#d94f45', '#3a3f4a', '#f2d8a0'];
   const LAMPS = [[-16.5, 20.4], [10.5, 20.4], [36, 20.4], [-30, -2]];
   let k = 0;
+  const parked = [];
   for (let x = -28; x < 44; x += rr(0.7, 0.9)){
     if (R() < 0.12){ x += rr(0.6, 1.6); continue; }
     if (Math.abs(x - ALLEY_X) < 3){ x = ALLEY_X + 3; continue; }   // 巷口留出来
@@ -212,15 +184,19 @@ export function build(app){
     v.position.set(x, GROUND_Y, rr(19.4, 19.8));
     v.rotation.y = rr(-0.2, 0.2);
     world.add(v);
+    parked.push({ x, z: v.position.z, rotY: v.rotation.y });
   }
   // 食堂墙根（停车牌旁边）两辆
-  for (const [x, z] of [[3.2, 13.0], [8.2, 12.9]]){ const v = scooter(scooterCols[k++ % 9]); v.position.set(x, GROUND_Y, z); v.rotation.y = rr(-0.2, 0.2); world.add(v); }
+  for (const [x, z] of [[3.2, 13.0], [8.2, 12.9]]){ const v = scooter(scooterCols[k++ % 9]); v.position.set(x, GROUND_Y, z); v.rotation.y = rr(-0.2, 0.2); world.add(v); parked.push({ x, z, rotY: v.rotation.y }); }
+  // 自由视角不穿车：每辆车一个跟着车身转的盒子（车轮前后 -0.72–0.74 m，车把左右 0.29 m），高过车把一点。
+  //   盒顶能站：从上面降下来就停在车顶上方 0.5 m（只挡不站的大盒子从上面降进去会卡在里面走不出来）；走路时眼睛在 1.7 m，比盒顶 + 0.5 m 低，照样当墙。
+  //   车挨着停，间隔不到人的直径（0.8 m），走不进车缝；一辆一个盒子，四角不会多出看不见的边
+  for (const v of parked) addCollider(app, { x: v.x, z: v.z, rotY: v.rotY, lz: 0.01, hx: 0.3, hz: 0.74, y1: 1.3 });
   for (const [x, z] of LAMPS){
     lanternLamp(app, x, z);
     addCollider(app, { x, z, hx: 0.15, hz: 0.15, y1: 4.2, top: false });
-    // 倒影：灯头只有 3.6–4.1 m 时，湿地上的倒影是一小截被碎纹切开的竖块，远看像地上站着的小人；
-    //   y0 往下放到 1.2 m、宽度收窄，倒影拉成一道细长的、断断续续的光带（湿地上路灯倒影本来的样子）
-    addReflector({ pole: [x, z], y0: 1.2, y1: 4.1, r: 0.12, color: C('#ffd49a').multiplyScalar(0.6), kind: 'lamp' });
+    // 湿地上的倒影：灯头在 3.6–4.1 m，wet.js 把它画成从灯杆脚连到灯头镜像、再往镜头方向拉长渐淡的一道连续光柱
+    addReflector({ pole: [x, z], y0: 3.6, y1: 4.1, r: 0.2, color: C('#ffd49a').multiplyScalar(0.6), kind: 'lamp' });
   }
 
   /* ---------- 广场外摆：圆桌、椅子、收起的遮阳伞（合成一个网格） ---------- */
@@ -231,8 +207,8 @@ export function build(app){
   const tableTop = cyl(0.45, 0.45, 0.04, 14), tableLeg = cyl(0.03, 0.03, 0.72, 6), tableFoot = cyl(0.28, 0.3, 0.04, 10);
   const seat = new THREE.BoxGeometry(0.42, 0.04, 0.42), back = new THREE.BoxGeometry(0.42, 0.42, 0.03), leg = new THREE.BoxGeometry(0.03, 0.45, 0.03);
   const pole = cyl(0.03, 0.03, 2.6, 6), furl = new THREE.ConeGeometry(0.17, 1.5, 8), umbBase = cyl(0.3, 0.34, 0.12, 12);
-  // (-28.9, 9.1) 和 (-32.4, 12.2) 两张桌子从 02 机位看过去避开「韵苑火锅」的发光字（收起的伞不挡字）
-  const sets = [[-34.5, 1.5], [-30.5, 3.2], [-26.5, 1.8], [-34, 6.4], [-28.9, 9.1], [-25.6, 6.8], [-32.4, 12.2], [-28.6, 12.6]];
+  // 从 02 机位看过去，收起的伞都不挡发光字：(-28.9, 9.1)、(-32.4, 12.2) 避开「韵苑火锅」，(-28.6, 12.0) 在「韵苑炸鸡」左边让开（伞尖不顶着字的下沿）
+  const sets = [[-34.5, 1.5], [-30.5, 3.2], [-26.5, 1.8], [-34, 6.4], [-28.9, 9.1], [-25.6, 6.8], [-32.4, 12.2], [-28.6, 12.0]];
   for (const [tx, tz] of sets){
     put(tableTop, IRON, tx, 0.82, tz); put(tableLeg, IRON, tx, 0.45, tz); put(tableFoot, IRON, tx, 0.11, tz);
     const n = 3 + (R() < 0.5 ? 1 : 0), a0 = R() * 6.28;
@@ -244,6 +220,10 @@ export function build(app){
       for (const [dx, dz] of [[-0.18, -0.18], [0.18, -0.18], [-0.18, 0.18], [0.18, 0.18]]) put(leg, IRON, cx + dx, 0.24, cz + dz);
     }
     put(pole, IRON, tx + 0.02, 1.8, tz); put(furl, CLOTH, tx + 0.02, 2.45, tz, 0, Math.PI); put(umbBase, IRON, tx + 0.02, 0.16, tz);
+    // 自由视角：桌椅一圈（椅子外沿离桌子中心约 1 m）用正八边形挡住（四根转 0°、45° 的长条拼成，边心距 1.0 m，四角不多出看不见的边），
+    //   盒顶能站（从上面降下来停在桌椅上方，不会卡进去）；伞杆和收起的伞只挡不站，挡到 3.3 m，盒子细（推出去不到 0.6 m），从上面降下来会被推到旁边
+    for (let q = 0; q < 4; q++) addCollider(app, { x: tx, z: tz, rotY: (q >> 1) * Math.PI / 4, hx: q & 1 ? 0.414 : 1.0, hz: q & 1 ? 1.0 : 0.414, y1: 1.3 });
+    addCollider(app, { x: tx + 0.02, z: tz, hx: 0.15, hz: 0.15, y1: 3.3, top: false });
   }
   const furn = new THREE.Mesh(fb.build(), toon(0xffffff, { vertexColors: true }));
   furn.castShadow = true; furn.receiveShadow = true; world.add(furn);
@@ -263,12 +243,14 @@ export function build(app){
   const COATS = [['#2b2b30', '#2b2b2b'], ['#c9b79a', '#3b4a6b'], ['#4b5563', '#2e2e33'], ['#e9e4da', '#2b2b30'], ['#7a2f2f', '#2f3542'], ['#2f5d8c', '#2f3542'], ['#d9c8b0', '#4a3f38'], ['#1f2a3a', '#2b2b2b']];
   const CANOPY = ['#24252b', '#1f3552', '#dfe8ee', '#b8322a', '#24252b', '#e8c23a', '#2f4f4f', '#5a2e4f'];
   const BAG = [null, '#2b2b30', null, '#3b4a6b', null, '#6b4a33', null, '#2b2b30'];
-  // 路线、分道、相位都在 walkers.js 里（巷子里对向的人各走一道，端点藏在底座边上或店里，相位按总周期挑过，不会互相穿过）
+  // 路线、分道、相位都在 walkers.js 里（巷子里对向的人各走一道，端点藏在底座边上，相位按总周期挑过，不会互相穿过）
+  // 撑伞的（umbrellaPerson）和不撑伞的（people.js 的 walker）是同一个人（外观种子和 umbrella.js 一样，也不戴帽子），都是骨骼步态：
+  //   撑伞的按 group 每帧实际走的距离自己迈步；不撑伞的在下面的 onUpdate 里按路线速度 step
   const walkers = WALKERS.map((wd, i) => {
-    const [coat, pants] = COATS[i % COATS.length];
-    const wet = umbrellaPerson(app, { coat, pants, canopy: CANOPY[i % CANOPY.length], bag: BAG[i % BAG.length], stride: 0.12 + (i % 3) * 0.03 });
-    const dry = person(app, coat, pants);
-    return { ...wd, wet, dry, ph: i * 0.9 };
+    const [coat, pants] = COATS[i % COATS.length], canopy = CANOPY[i % CANOPY.length], bag = BAG[i % BAG.length];
+    const wet = umbrellaPerson(app, { coat, pants, canopy, bag, stride: 0.12 + (i % 3) * 0.03 });
+    const dry = walker(app, { seed: seedOf(`${coat}|${pants}|${canopy}|umb`), coat, pants, hat: null, bag: bag ? 'backpack' : null, ...(bag ? { bagCol: bag } : {}), phase: i * 0.9 });
+    return { ...wd, wet, dry, groups: [wet, dry.group] };
   });
   // 站着的：奶茶店雨棚下躲雨的、食堂墙根撑伞等人的、盖饭店雨棚下躲雨的（位置见 walkers.js 的 STANDERS，都离行人道 0.9 m 以上）
   const standers = [];
@@ -277,7 +259,9 @@ export function build(app){
     const [coat, pants, canopy] = SCOL[i];
     const g = st.umb ? umbrellaPerson(app, { coat, pants, canopy, stride: 0 }) : person(app, coat, pants);
     g.position.set(st.x, GROUND_Y, st.z); g.rotation.y = st.rot;
-    if (st.umb) standers.push(g);   // 撑伞的只在下雨时出来；雨棚下的一直在
+    // 自由视角不穿过站着的人；撑伞的只在下雨时出来，他的盒子跟着显隐（不下雨时 y1 放到地下，那里没有看不见的墙）
+    const box = addCollider(app, { x: st.x, z: st.z, hx: 0.19, hz: 0.19, y1: 1.8, top: false });
+    if (st.umb) standers.push({ g, box });   // 雨棚下的一直在
   });
 
   const pos = {};
@@ -287,16 +271,16 @@ export function build(app){
     const useUmb = weather.amt > 0.5;
     for (const w of walkers){
       walkerAt(w, tw, pos);
-      const sw = Math.sin(tw * pos.speed * 5 + w.ph);   // 步频跟着这条路线的速度走（speed 在 walkerAt 的输出里）
-      const bob = Math.abs(sw) * 0.015;   // 迈步时身体微微起伏，鞋底几乎贴地
-      for (const g of [w.wet, w.dry]){
-        g.visible = (g === w.wet) === useUmb;
-        g.position.set(pos.x, GROUND_Y + bob, pos.z);
-        g.rotation.set(0, pos.yaw, sw * 0.025);
-        g.scale.setScalar(pos.f);
+      const a = pos.f * pos.f * (3 - 2 * pos.f);   // 路线两头 2 m 里淡出（端点都在底座边上），不再缩放
+      for (const g of w.groups){
+        if ((g === w.wet) !== useUmb){ g.visible = false; continue; }
+        g.position.set(pos.x, GROUND_Y, pos.z);
+        g.rotation.set(0, pos.yaw, 0);
+        setFade(g, a);
       }
+      if (!useUmb) w.dry.step(dt, pos.speed);
     }
-    for (const g of standers) g.visible = useUmb;
+    for (const { g, box } of standers){ g.visible = useUmb; box.y1 = useUmb ? 1.8 : -100; }
   });
 
   /* ---------- 雨、开关、湿地面 ---------- */
