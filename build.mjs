@@ -30,7 +30,9 @@ for (const id of ids){
   const head = html.slice(html.indexOf('<title>'), html.indexOf('</head>'));
   const body = html.slice(html.indexOf('<body>') + 6, html.lastIndexOf('</body>'));
   writeFileSync(`dist/${id}.artifact.html`, head.trim() + '\n' + body.trim() + '\n');
-  metas.push({ ...meta, thumb: existsSync(`${sd}/autumn-dusk.jpg`) ? `data:image/jpeg;base64,${readFileSync(`${sd}/autumn-dusk.jpg`).toString('base64')}` : '' });
+  // 目录页缩略图：scene.json 的 thumb 指定用哪张静态图（如 spring-day），缺省用秋天黄昏
+  const tf = `${sd}/${meta.thumb || 'autumn-dusk'}.jpg`;
+  metas.push({ ...meta, thumb: existsSync(tf) ? `data:image/jpeg;base64,${readFileSync(tf).toString('base64')}` : '' });
   console.log(`写出 docs/${id}.html ${(html.length / 1024).toFixed(0)} KB`);
 }
 // 场景目录页
