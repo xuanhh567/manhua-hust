@@ -150,7 +150,10 @@ export function pond(app, { outline, rect, groundMat, wallMat, waterY = -0.5, de
   });
   app.onUpdate((dt, T) => { U.uTime.value = T; });
 
-  return { inside, edgeDist, pts, water, waterY };
+  // 水面登记成不能站的地表（自由视角、飘落物用），先用水面的外接框（上面冰蒙版算过）快速排除
+  const surface = app.addSurface({ name: 'pond', y: waterY, walk: false,
+    inside: (x, z) => x > bx0 && x < bx1 && z > bz0 && z < bz1 && inside(x, z) });
+  return { inside, edgeDist, pts, water, waterY, surface };
 }
 
 /* ---------- 岸石：沿池岸一块块压扁的乱石，冬天顶上积雪 ----------

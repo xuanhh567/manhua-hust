@@ -50,6 +50,14 @@ export function createApp(def){
     onApply(f){ hooks.apply.push(f); },     // f(cur, dirty)：每帧按季节和时段更新材质，dirty 为真时再做重活
     onUpdate(f){ hooks.update.push(f); },   // f(dt, T)：动画
     onFrame(f){ hooks.frame.push(f); },     // f(camera)：镜头更新之后、渲染之前
+    // 特殊地表：{ inside(x, z) → bool, y, walk, name? }。水面登记 walk: false（自由视角不能站，飘落物落到 y 才消失），
+    // 汀步、台阶这类可以站、但高度和 groundY 不同的面登记 walk: true。后登记的优先（汀步盖在水面上）
+    surfaces: [],
+    addSurface(s){ app.surfaces.push(s); return s; },
+    surfaceAt(x, z){
+      for (let i = app.surfaces.length - 1; i >= 0; i--){ const s = app.surfaces[i]; if (s.inside(x, z)) return s; }
+      return null;
+    },
   };
 
   const sky = createSky(scene, { dpr: DPR });
