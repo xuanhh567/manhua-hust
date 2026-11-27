@@ -25,7 +25,6 @@
 - 季节：`spring` / `summer` / `autumn` / `winter`
 - 时段：`day` / `dusk` / `night`
 - 机位：场景里的机位编号（如 `01`），`roam`（漫游）或 `free`（自由视角）
-- 机位：场景里的机位编号（如 `01`），或 `roam`（漫游）
 - 东校区雨夜可以再加 `rain` 或 `dry`，指定下不下雨（不加时白天不下、黄昏和夜里下）
 
 例如 `ginkgo-alley.html#winter-night-01`。
