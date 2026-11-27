@@ -1,0 +1,85 @@
+# 漫画华科
+
+用代码复刻华中科技大学的校园场景。画风是三渲二（动画背景风），四季和昼夜可以切换，每个场景都标出了摄影机位，方便和同机位的实拍对照。
+
+所有几何、材质和纹理都由代码生成，不用 3D 模型、贴图文件或照片。
+
+## 场景
+
+| 场景 | 说明 |
+|---|---|
+| [银杏道](docs/ginkgo-alley.html) | 两排高大银杏在头顶交汇成金色隧道，浅色水泥小巷铺满落叶，两侧是灰米色老宿舍楼 |
+
+在线访问：开启 GitHub Pages 后，地址是 `https://<用户名>.github.io/manhua-hust/`。
+
+## 打开
+
+`docs/` 里的每个 HTML 都是单文件，双击就能打开，不用联网，也不用起服务器。
+
+网址后面可以加 `#季节-时段-机位`，直接打开指定画面：
+
+- 季节：`spring` / `summer` / `autumn` / `winter`
+- 时段：`day` / `dusk` / `night`
+- 机位：场景里的机位编号（如 `01`），或 `roam`（漫游）
+
+例如 `ginkgo-alley.html#winter-night-01`。
+
+在没有 WebGL 的环境里（比如 Claude 桌面 App 的预览面板），页面会改为显示预先渲染的四季静态图。
+
+## 操作
+
+- 拖动旋转，滚轮或双指缩放
+- 点数字进入机位：镜头飞到对应位置，旁边给出拍摄建议
+- 漫游：镜头沿路走一遍，适合录屏
+- Esc：回到全景
+
+## 目录
+
+```
+engine/              通用引擎
+  core.js            入口：渲染器、光照、循环，把各模块串起来
+  ctx.js             公共工具：随机数、三渲二材质、临时对象
+  season.js          四季和时段
+  sky.js             天空和云
+  post.js            墨线描边后处理
+  particles.js       飘落的叶子、花瓣、雪、萤火虫
+  leaf.js            叶形几何
+  ginkgo.js          银杏、玉兰、常绿树；树冠远近渐变；满地落叶
+  building.js        老式宿舍楼
+  props.js           路灯、长椅、自行车、电动车、汽车、石碑、人物
+  nav.js             镜头：全景、机位、漫游
+  ui.js              界面：机位按钮、卡片、季节和时段按钮
+  template.html      页面外壳
+scenes/<场景 id>/
+  scene.json         标题、坐标、简介
+  layout.js          布局
+  spots.js           全景视角、机位、漫游路线
+  main.js            入口
+  stills/            没有 WebGL 时显示的静态图
+docs/                构建产物（GitHub Pages 从这里发布）
+```
+
+## 开发
+
+```bash
+npm install
+npm run build              # 构建全部场景到 docs/
+node build.mjs ginkgo-alley   # 只构建一个场景
+./shoot.sh /tmp 截图名 1280,800 autumn-dusk-01   # 无头 Chrome 截图
+./make-stills.sh ginkgo-alley                    # 重新渲染兜底静态图，之后再 build 一次
+```
+
+## 加一个新场景
+
+1. 复制 `scenes/ginkgo-alley` 为新目录，改 `scene.json`
+2. 在 `layout.js` 里用 `engine/` 的模块搭布局：`building`、`plantTrees`、`leafCarpet`、`lanternLamp`、`bench` 等
+3. 在 `spots.js` 里定全景视角、机位和漫游路线
+4. `npm run build`，再 `./make-stills.sh <场景 id>` 和 `npm run build`
+
+## 描边原理
+
+场景先渲染到离屏贴图，再对 1/深度 做二阶差分：平面上为 0，不出线；物体轮廓和折角处差分大，出线。阈值按像素视角归一化，远处和近处的线一样粗。
+
+## 许可
+
+代码以 MIT 许可发布。three.js 同样是 MIT 许可。

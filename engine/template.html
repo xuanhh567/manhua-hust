@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>{{TITLE}}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;700&family=JetBrains+Mono:wght@500&display=swap">
+<style>
+/* 一屏三渲二场景：画布铺满，漫画纸片质感的控件浮在上面。单一画风，不分深浅主题 */
+:root{
+  --paper:#fbf5e6;
+  --ink:#2b211d;
+  --gold:#f0b429;
+  --gold-soft:#fde7b0;
+  --muted:#6f5f52;
+  --ground:#cfe3ee;
+  --font-display:"ZCOOL KuaiLe","Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;
+  --font-body:"Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --font-data:"JetBrains Mono",ui-monospace,"SFMono-Regular",Menlo,monospace;
+  color-scheme: light;
+}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;background:var(--ground);color:var(--ink);font-family:var(--font-body);overflow:hidden;-webkit-font-smoothing:antialiased}
+#stage{position:fixed;inset:0}
+#stage canvas{display:block;width:100%;height:100%;touch-action:none;outline:none}
+
+.panel{background:var(--paper);border:2px solid var(--ink);border-radius:10px;box-shadow:3px 3px 0 var(--ink)}
+
+.title{position:fixed;top:calc(env(safe-area-inset-top,0px) + 14px);left:calc(env(safe-area-inset-left,0px) + 16px);padding:8px 14px 9px;transform:rotate(-1.2deg);pointer-events:none}
+.title h1{margin:0;font-family:var(--font-display);font-weight:400;font-size:30px;line-height:1.05;letter-spacing:.06em}
+.title p{margin:3px 0 0;font-size:13px;color:var(--muted);letter-spacing:.04em}
+
+.readout{position:fixed;top:calc(env(safe-area-inset-top,0px) + 16px);right:calc(env(safe-area-inset-right,0px) + 16px);padding:6px 10px;font-family:var(--font-data);font-size:12px;letter-spacing:.02em;font-variant-numeric:tabular-nums;color:var(--ink);background:rgba(251,245,230,.82);border:1.5px solid var(--ink);border-radius:6px;pointer-events:none;white-space:nowrap}
+
+.dock{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 16px);transform:translateX(-50%);display:flex;flex-wrap:wrap;justify-content:center;gap:10px;width:max-content;max-width:calc(100% - 32px)}
+.seg{display:flex;overflow:hidden;padding:0}
+.seg button,.solo{font:inherit;font-size:15px;font-weight:700;color:var(--ink);background:transparent;border:0;padding:8px 13px;cursor:pointer;line-height:1.1}
+.seg button+button{border-left:2px solid var(--ink)}
+.seg button[aria-pressed="true"],.solo[aria-pressed="true"]{background:var(--gold)}
+.seg button:hover,.solo:hover{background:var(--gold-soft)}
+.seg button[aria-pressed="true"]:hover,.solo[aria-pressed="true"]:hover{background:var(--gold)}
+.solo{border:2px solid var(--ink);border-radius:10px;background:var(--paper);box-shadow:3px 3px 0 var(--ink)}
+button:focus-visible{outline:3px solid #3b7bd6;outline-offset:2px}
+
+.hint{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 70px);margin:0;font-size:12px;color:var(--ink);background:rgba(251,245,230,.75);padding:3px 10px;border-radius:999px;pointer-events:none;white-space:nowrap}
+
+#pins{position:fixed;inset:0;pointer-events:none}
+.pin{position:absolute;left:0;top:0;pointer-events:auto;display:flex;align-items:center;gap:6px;padding:3px 9px 3px 4px;font:inherit;font-size:13px;font-weight:700;color:var(--ink);background:var(--paper);border:2px solid var(--ink);border-radius:999px;box-shadow:2px 2px 0 var(--ink);cursor:pointer;white-space:nowrap;will-change:transform}
+.pin b{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--gold);border:2px solid var(--ink);font-family:var(--font-data);font-size:11px}
+.pin:hover{background:var(--gold-soft)}
+
+.card{position:fixed;top:calc(env(safe-area-inset-top,0px) + 92px);right:calc(env(safe-area-inset-right,0px) + 16px);width:290px;max-width:calc(100% - 32px);padding:14px 16px 16px;display:flex;flex-direction:column;gap:10px}
+.card-head{display:flex;align-items:center;gap:10px}
+.card-head .num{display:inline-grid;place-items:center;width:34px;height:34px;border-radius:50%;background:var(--gold);border:2px solid var(--ink);font-family:var(--font-data);font-size:13px;flex:none}
+.card h2{margin:0;font-family:var(--font-display);font-weight:400;font-size:21px;letter-spacing:.04em;text-wrap:balance}
+.card ul{margin:0;padding-left:18px;font-size:14px;line-height:1.6}
+.slot{border:2px dashed var(--muted);border-radius:8px;padding:16px 10px;text-align:center;font-size:13px;color:var(--muted);background:repeating-linear-gradient(45deg,transparent 0 8px,rgba(111,95,82,.06) 8px 16px)}
+.card .solo{align-self:flex-start;font-size:14px;padding:7px 12px}
+
+#still{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+.clean .title,.clean .readout,.clean .dock,.clean .hint,.clean #pins,.clean .card{display:none!important}
+.msg{position:fixed;inset:0;display:grid;place-items:center;font-family:var(--font-display);font-size:22px;color:var(--ink);pointer-events:none;padding-inline:16px;text-align:center}
+
+@media (max-width:640px){
+  .title h1{font-size:24px}
+  .readout{top:auto;right:auto;left:calc(env(safe-area-inset-left,0px) + 16px);bottom:calc(env(safe-area-inset-bottom,0px) + 122px);font-size:11px}
+  .hint{display:none}
+  .hint.show{display:block;white-space:normal;text-align:center;width:calc(100% - 32px);bottom:calc(env(safe-area-inset-bottom,0px) + 70px)}
+  .card{top:auto;bottom:calc(env(safe-area-inset-bottom,0px) + 118px);left:calc(env(safe-area-inset-left,0px) + 16px);right:calc(env(safe-area-inset-right,0px) + 16px);width:auto;max-width:none}
+  .seg button,.solo{font-size:14px;padding:7px 11px}
+}
+</style>
+</head>
+<body>
+
+<div id="stage" aria-label="{{TITLE}}：三渲二风格的 3D 场景"></div>
+<img id="still" alt="" hidden>
+
+<header class="title panel">
+  <h1>{{H1}}</h1>
+  <p>{{SUB}}</p>
+</header>
+<div class="readout" id="readout">{{COORDS}}</div>
+
+<div id="pins"></div>
+
+<aside class="card panel" id="card" hidden>
+  <div class="card-head"><span class="num" id="cNum">01</span><h2 id="cName">机位</h2></div>
+  <ul id="cTips"></ul>
+  <div class="slot" id="cSlot">实拍位：放你在这个机位拍的照片</div>
+  <button class="solo" id="back" type="button">回到全景</button>
+</aside>
+
+<p class="hint" id="hint">拖动旋转 · 滚轮或双指缩放 · 点数字进入机位</p>
+
+<nav class="dock" aria-label="场景控制">
+  <div class="seg panel" role="group" aria-label="季节">
+    <button type="button" id="s-spring" data-season="spring" aria-pressed="false">春</button>
+    <button type="button" id="s-summer" data-season="summer" aria-pressed="false">夏</button>
+    <button type="button" id="s-autumn" data-season="autumn" aria-pressed="true">秋</button>
+    <button type="button" id="s-winter" data-season="winter" aria-pressed="false">冬</button>
+  </div>
+  <div class="seg panel" role="group" aria-label="时间" id="tod-group">
+    <button type="button" id="t-day" data-tod="day" aria-pressed="false">白天</button>
+    <button type="button" id="t-dusk" data-tod="dusk" aria-pressed="true">黄昏</button>
+    <button type="button" id="t-night" data-tod="night" aria-pressed="false">夜晚</button>
+  </div>
+  <button type="button" class="solo" id="roam" aria-pressed="false">漫游</button>
+</nav>
+
+<div class="msg" id="msg">正在搭场景…</div>
+
+<script>/*__BUNDLE__*/</script>
+</body>
+</html>

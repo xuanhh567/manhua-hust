@@ -1,0 +1,6 @@
+node_modules/
+dist/
+# 用户的实拍照片和视频只留在本机，不上传
+实拍/
+*.log
+.DS_Store
