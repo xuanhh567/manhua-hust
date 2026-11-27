@@ -15,7 +15,8 @@ export class Batch {
   constructor(attrs = {}){ this.geos = []; this.attrs = attrs; }
   // geo 不会被改动；M 是世界矩阵；color 可以是 null（白）；extra 给额外属性赋值
   add(geo, M, color, extra = {}){
-    const g = geo.index ? geo.clone() : geo.clone();
+    // 有索引和没索引的几何混在一起合不了，统一转成无索引
+    const g = geo.index ? geo.toNonIndexed() : geo.clone();
     g.applyMatrix4(M);
     const n = g.attributes.position.count;
     _C.set(color ?? 0xffffff);
@@ -224,33 +225,54 @@ function upperPatch(mat){
 }
 
 // 立面朝向 face：'x+' | 'x-' | 'z+' | 'z-'（立面外法线方向）
+// 立面朝向 face：'x+' | 'x-' | 'z+' | 'z-'，或者外法线向量 [nx, nz]（照真实地图摆的楼，立面不一定和坐标轴平行）
 const FACES = { 'x+': [1, 0], 'x-': [-1, 0], 'z+': [0, 1], 'z-': [0, -1] };
+function faceVec(face){
+  const v = typeof face === 'string' ? FACES[face] : face;
+  const l = Math.hypot(v[0], v[1]) || 1;
+  return [v[0] / l, v[1] / l];
+}
 function frameOf(x, z, face, y = 0){
-  const [nx, nz] = FACES[face];
+  const [nx, nz] = faceVec(face);
   return new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(nx, nz)), new THREE.Vector3(1, 1, 1));
 }
-// 局部 x 从 a 到 b 的一段在世界里的 u 范围（立面平面坐标见 wet.js）
-function worldSpan(x, z, face, a, b){
-  const [nx, nz] = FACES[face];
-  // 局部 +x 在世界里是 (nz, 0, -nx)
-  return nx !== 0 ? [z - nx * a, z - nx * b] : [x + nz * a, x + nz * b];
-}
+// 湿地面的倒影只认和坐标轴平行的立面：斜的立面按离它最近的轴算（场景按主街方向转过，偏差只有一两度）
 function reflect(x, z, face, a, b, y0, y1, color, spill, kind){
-  const [nx, nz] = FACES[face];
-  const [u0, u1] = worldSpan(x, z, face, a, b);
-  addReflector({ axis: nx !== 0 ? 'x' : 'z', plane: nx !== 0 ? x + nx * 0.05 : z + nz * 0.05, u0, u1, y0, y1, color, spill, facing: nx || nz, kind });
+  const [nx, nz] = faceVec(face);
+  // 局部 +x 在世界里是 (nz, 0, -nx)
+  const ax = Math.abs(nx) >= Math.abs(nz);
+  const s = ax ? Math.sign(nx) : Math.sign(nz);
+  const u0 = ax ? z - nx * a : x + nz * a, u1 = ax ? z - nx * b : x + nz * b;
+  addReflector({ axis: ax ? 'x' : 'z', plane: ax ? x + s * 0.05 : z + s * 0.05, u0, u1, y0, y1, color, spill, facing: s, kind });
+}
+
+// 多边形（[[x, z], ...]，首尾可以重复）的每条边：起点、终点、长度、中点、朝外的法线
+export function ringEdges(ring){
+  const pts = ring.length > 1 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1] ? ring.slice(0, -1) : ring;
+  let area = 0;
+  for (let i = 0; i < pts.length; i++){ const [x0, z0] = pts[i], [x1, z1] = pts[(i + 1) % pts.length]; area += x0 * z1 - x1 * z0; }
+  // 鞋带公式在 (x, z) 里算出的面积为正时，(dz, -dx) 指向外面
+  const sgn = area > 0 ? 1 : -1;
+  return pts.map((a, i) => {
+    const b = pts[(i + 1) % pts.length];
+    const dx = b[0] - a[0], dz = b[1] - a[1], len = Math.hypot(dx, dz) || 1;
+    return { a, b, len, mid: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], dir: [dx / len, dz / len], n: [sgn * dz / len, -sgn * dx / len],
+      // 沿这条边从起点量 t 米的点
+      at(t){ return [a[0] + dx / len * t, a[1] + dz / len * t]; } };
+  });
 }
 
 export function createStreet(app){
   const body = new Batch(), glass = new Batch(), signs = new Batch(), upper = new Batch({ aLit: 0 });
-  const IA = atlas(1024, 1024), SA = atlas(1024, 1024);
+  // 店内画面每米约 40–52 像素；照真实轮廓摆的街店多、窗带长，图集给高一点
+  const IA = atlas(1024, 1536), SA = atlas(1024, 1024);
   const glows = [];   // { M, color, k }：k 是夜里的亮度
   let seed = 11;
 
   const street = {
     // 一间一层商铺。at: [x, z] 是立面底边正中（立面在墙面上），face 是朝向；w 宽、h 一层层高
-    // gTop 橱窗上沿高度；sign: { style, bg, fg, text, sub, w }；glow 店内灯色；kind 店内陈设；awning 遮阳棚颜色；shutter 卷帘门放下的比例
-    shop({ at: [x, z], face, w, h = 4.2, gTop = 2.85, kind = 'noodle', sign = {}, glow = '#ffd9a0', awning = null, shutter = 0, frame = '#3a3c40', fascia = null, logo = null }){
+    // gTop 橱窗上沿高度；awningLen 遮阳棚伸出的长度（窄巷里短一点）；sign: { style, bg, fg, text, sub, w }；glow 店内灯色；kind 店内陈设；awning 遮阳棚颜色；shutter 卷帘门放下的比例
+    shop({ at: [x, z], face, w, h = 4.2, gTop = 2.85, kind = 'noodle', sign = {}, glow = '#ffd9a0', awning = null, awningLen = 1.5, shutter = 0, frame = '#3a3c40', fascia = null, logo = null }){
       const F = frameOf(x, z, face);
       const hw = w / 2;
       // 框架：两侧壁柱、踢脚、橱窗上横梁、招牌板
@@ -262,7 +284,7 @@ export function createStreet(app){
       boxAt(body, F, 0, gTop + 0.16 + fH / 2, 0.11, w - 0.3, fH, 0.22, fascia || frame);
       // 橱窗（店内画面）和竖梃
       const gw = w - 0.3, gh = gTop - 0.34;
-      const cell = IA.alloc(Math.min(256, Math.round(gw * 52)), Math.round(gh * 52));
+      const cell = IA.alloc(Math.min(256, Math.round(gw * 52)), Math.round(gh * 44));
       drawInterior(IA.g, cell.px, kind, seed++);
       planeAt(glass, F, 0, 0.34 + gh / 2, 0.04, gw, gh, cell.uv);
       const nM = Math.max(1, Math.round(gw / 1.5));
@@ -302,7 +324,7 @@ export function createStreet(app){
       }
       // 遮阳棚：一条条白色和彩色相间的布，斜着伸出去，前沿垂一道短帘
       if (awning){
-        const L = 1.5, ang = 0.42, nS = Math.max(2, Math.round((w - 0.4) / 0.55)), sW = (w - 0.4) / nS;
+        const L = awningLen, ang = 0.42, nS = Math.max(2, Math.round((w - 0.4) / 0.55)), sW = (w - 0.4) / nS;
         for (let i = 0; i < nS; i++){
           const col = i % 2 ? '#f2ede2' : awning, cx = -w / 2 + 0.2 + sW * (i + 0.5);
           boxAt(body, F, cx, gTop + 0.2 - Math.sin(ang) * L / 2, 0.28 + Math.cos(ang) * L / 2, sW, 0.04, L, col, ang);
@@ -313,31 +335,53 @@ export function createStreet(app){
     },
     // 沿街小楼的墙体：x0..x1 × z0..z1，高 h；windows：[{ face, y0, rows, rowH, bay, w, h, lit }] 楼上的窗
     block({ x0, x1, z0, z1, h, wall = '#e8e2d6', roof = '#8e8a85', cornice = '#d9d3c6', windows = [] }){
-      _M.compose(_P.set((x0 + x1) / 2, h / 2, (z0 + z1) / 2), _Q.identity(), _S.set(x1 - x0, h, z1 - z0));
-      body.add(BOX, _M, wall);
-      _M.compose(_P.set((x0 + x1) / 2, h + 0.12, (z0 + z1) / 2), _Q.identity(), _S.set(x1 - x0 + 0.3, 0.24, z1 - z0 + 0.3));
-      body.add(BOX, _M, cornice);
-      _M.compose(_P.set((x0 + x1) / 2, h + 0.02, (z0 + z1) / 2), _Q.identity(), _S.set(x1 - x0 - 0.6, 0.2, z1 - z0 - 0.6));
-      body.add(BOX, _M, roof);
-      const rnd = mulberry32(seed++);
+      street.prism([[x0, z0], [x1, z0], [x1, z1], [x0, z1]], h, { wall, roof, cornice });
       for (const wd of windows){
-        const [nx, nz] = FACES[wd.face];
+        const [nx, nz] = faceVec(wd.face);
         const len = nx !== 0 ? z1 - z0 : x1 - x0;
         const fx = nx > 0 ? x1 : nx < 0 ? x0 : (x0 + x1) / 2, fz = nz > 0 ? z1 : nz < 0 ? z0 : (z0 + z1) / 2;
-        const F = frameOf(fx, fz, wd.face);
-        const bay = wd.bay || 2.6, nB = Math.max(1, Math.floor((len - 0.8) / bay));
-        const span = wd.span || [-len / 2, len / 2];
-        for (let r = 0; r < (wd.rows || 1); r++){
-          const yc = wd.y0 + r * (wd.rowH || 3.3) + (wd.h || 1.5) / 2;
-          for (let i = 0; i < nB; i++){
-            const u = -((nB - 1) * bay) / 2 + i * bay;
-            if (u < span[0] + 0.8 || u > span[1] - 0.8) continue;
-            const lit = rnd() < (wd.lit ?? 0.45) ? 1 : 0;
-            const warm = rnd() < 0.75 ? '#ffd48a' : '#eaf2ff';
-            planeAt(upper, F, u, yc, 0.03, wd.w || 1.4, wd.h || 1.5, null, warm, { aLit: lit });
-            boxAt(body, F, u, yc - (wd.h || 1.5) / 2 - 0.05, 0.08, (wd.w || 1.4) + 0.2, 0.1, 0.16, wd.frame || '#f1ede4');
-            boxAt(body, F, u, yc + (wd.h || 1.5) / 2 + 0.04, 0.05, (wd.w || 1.4) + 0.2, 0.08, 0.1, wd.frame || '#f1ede4');
-          }
+        street.windows({ at: [fx, fz], face: wd.face, len, ...wd });
+      }
+    },
+    // 按真实轮廓拉起一栋楼：ring 是地面轮廓 [[x, z], ...]，h 是高度；顶上一圈压顶、一层屋面
+    // windows：给了就在每条长于 minLen 米的边上开窗（{ y0, rows, rowH, bay, w, h, lit, minLen, skip: [边的序号] }）
+    prism(ring, h, { wall = '#e8e2d6', roof = '#8e8a85', cornice = '#d9d3c6', windows = null } = {}){
+      const shape = new THREE.Shape(ring.map(([x, z]) => new THREE.Vector2(x, -z)));
+      const g = new THREE.ExtrudeGeometry(shape, { depth: h, bevelEnabled: false });
+      g.rotateX(-Math.PI / 2);
+      body.add(g, _M.identity(), wall);
+      g.dispose();
+      for (const e of ringEdges(ring)){
+        // 压顶：每条边一根略宽的条
+        const F = frameOf(e.mid[0], e.mid[1], e.n);
+        boxAt(body, F, 0, h + 0.12, 0, e.len + 0.3, 0.24, 0.3, cornice);
+      }
+      const r = new THREE.Shape(ring.map(([x, z]) => new THREE.Vector2(x, -z)));
+      const rg = new THREE.ShapeGeometry(r); rg.rotateX(-Math.PI / 2); rg.translate(0, h + 0.03, 0);
+      body.add(rg, _M.identity(), roof); rg.dispose();
+      if (windows){
+        ringEdges(ring).forEach((e, i) => {
+          if (e.len < (windows.minLen ?? 4) || windows.skip?.includes(i)) return;
+          street.windows({ at: e.mid, face: e.n, len: e.len, ...windows });
+        });
+      }
+    },
+    // 一面墙上的一排排窗：at 是这面墙底边中点，face 朝向，len 墙长；span 只在局部横坐标这一段里开窗
+    windows({ at: [fx, fz], face, len, y0 = 4.6, rows = 1, rowH = 3.3, bay = 2.6, w = 1.4, h: wh = 1.5, lit = 0.45, span, frame = '#f1ede4' }){
+      const F = frameOf(fx, fz, face);
+      const rnd = mulberry32(seed++);
+      const nB = Math.max(1, Math.floor((len - 0.8) / bay));
+      const sp = span || [-len / 2, len / 2];
+      for (let r = 0; r < rows; r++){
+        const yc = y0 + r * rowH + wh / 2;
+        for (let i = 0; i < nB; i++){
+          const u = -((nB - 1) * bay) / 2 + i * bay;
+          if (u < sp[0] + 0.8 || u > sp[1] - 0.8) continue;
+          const on = rnd() < lit ? 1 : 0;
+          const warm = rnd() < 0.75 ? '#ffd48a' : '#eaf2ff';
+          planeAt(upper, F, u, yc, 0.03, w, wh, null, warm, { aLit: on });
+          boxAt(body, F, u, yc - wh / 2 - 0.05, 0.08, w + 0.2, 0.1, 0.16, frame);
+          boxAt(body, F, u, yc + wh / 2 + 0.04, 0.05, w + 0.2, 0.08, 0.1, frame);
         }
       }
     },

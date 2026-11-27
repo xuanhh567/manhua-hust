@@ -174,9 +174,9 @@ float wetNoise(vec2 p){
             float off = length(d2 - r2 * t);
             float hy = vWetW.y + Rd.y * t;
             float w = b.z * (1.0 + t * 0.02) + wob * 0.3;
-            float inY = step(b.x, hy) * step(hy, b.y + (b.y - b.x + 1.5) * ${f(stretch)});
-            float dash = step(0.4, wetNoise(vec2(off * 3.0, camD * 4.5)));
-            refl += c * step(off, w) * inY * mix(0.25, 0.8, dash) * (0.5 + 0.5 * step(off, w * 0.4));
+            float inY = step(b.x, hy) * step(hy, b.y + (b.y - b.x + 1.0) * ${f(stretch)} * 0.5);
+            float dash = step(0.5, wetNoise(vec2(off * 3.0 + hy, camD * 4.5)));
+            refl += c * step(off, w) * inY * dash * (0.4 + 0.6 * step(off, w * 0.4));
           }
         }
       }

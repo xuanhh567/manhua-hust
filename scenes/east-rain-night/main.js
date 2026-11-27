@@ -12,7 +12,7 @@ if (!TOD[td]){ state.tod = 'night'; press('data-tod', 'night'); }
 
 createApp({
   title: '漫画华科 · 东校区雨夜',
-  coords: '30.51°N 114.43°E',
+  coords: '30.513°N 114.426°E',
   groundY: GROUND_Y,
   home, spots, roam, roamPeriod, roamMm,
   fog: { orbit: [90, 280], close: [22, 150] },
