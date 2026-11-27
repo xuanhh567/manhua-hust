@@ -15,7 +15,7 @@ import { state, cur } from '../../engine/season.js';
 import { footprintBuilding } from '../../engine/footprint.js';
 import { plantMagnolias, petalCarpet } from '../../engine/magnolia.js';
 import { plantCamphors } from '../../engine/camphor.js';
-import { lanternLamp, bench, bike, scooter, photographer, person, shuttle, addLampPools } from '../../engine/props.js';
+import { lanternLamp, bench, bike, scooter, photographer, person, shuttle, addLampPools, walker } from '../../engine/props.js';
 import OSM from './osm.json';
 
 export const GROUND_Y = 0.12;
@@ -35,6 +35,7 @@ export const MAG_OFF = -4.9, CAM_OFF = 11.7, LAMP_OFF = 10.45;
 export const STRIP_Z = [-47.5, 12.8];                        // 楼前绿地（玉兰段）的 z 范围
 export const PATH_Z = -20.3;                                 // 侧门前穿过绿地的小路
 export const ENTRY = [-11.5, 41];                            // 正门（南立面凸出部分的正中）
+export const STRIP_END = 13.0;                               // OSM 绿地北头（(-11.96, 13.09)→(-3.28, 13.29)），再往北是正门前的铺装
 export const MAG_Z = Array.from({ length: 11 }, (_, i) => -44.6 + i * 5.4);
 
 // 树、灯的位置（局部随机数，spots.js 也按它摆机位）
@@ -44,8 +45,8 @@ export const PLAN = (() => {
     const z = z0 + r(-0.4, 0.4);
     return { x: sx(MAG_OFF, z) + r(-0.4, 0.4), y: 0.16, z, h: r(8.4, 9.8), r: r(3.8, 4.5), kind: i % 3 === 1 ? 'white' : 'pink', seed: 900 + i * 37, lean: [0.7, 0] };
   });
-  const cams = [];
-  for (let z = Z0 + 4; z < Z1 - 2; z += 9.7){ const zz = z + r(-0.8, 0.8); cams.push({ x: sx(CAM_OFF, zz) + r(-0.3, 0.3), y: GROUND_Y, z: zz, h: r(12, 14), r: r(4.6, 5.4), lean: [-1.4, 0] }); }
+  const cams = [];   // 横向只抖 ±0.15 m：人行道外侧要留一条走人的道（off 12.8），树干外沿不过 12.3
+  for (let z = Z0 + 4; z < Z1 - 2; z += 9.7){ const zz = z + r(-0.8, 0.8); cams.push({ x: sx(CAM_OFF, zz) + r(-0.3, 0.3) * 0.5, y: GROUND_Y, z: zz, h: r(12, 14), r: r(4.6, 5.4), lean: [-1.4, 0] }); }
   // 楼东头园子里和天井里的树（推测）
   const more = [[-25, -57, 11, 4.4], [-13, -61, 10, 4.0], [-30, -52.5, 9, 3.6], [-50, 30, 9, 3.6], [-38, 30, 9.5, 3.8], [-50, 54, 9.5, 3.8], [-38, 54, 9, 3.6]]
     .map(([x, z, h, rr0], i) => ({ x, y: 0.16, z, h, r: rr0, seed: 70 + i }));
@@ -170,6 +171,7 @@ export function build(app){
     for (let k = 0; k < 150; k++){
       const z = t.z + pg() * t.r * 0.6, x = t.x + 0.5 + pg() * t.r * 0.55;
       if (x < stripW(z) + 0.2 || x > sx(HEDGE[0], z) - 0.1 || Math.abs(z - PATH_Z) < 1.3) continue;
+      if (z > STRIP_END - 0.15){ pr(); continue; }   // 绿地北头以外是铺装，不撒（照样消耗一个随机数，别的落花位置不变）
       fallen.push({ x, y: 0.165 + pr() * 0.004, z, kind: t.kind });
     }
     // 少数落在绿篱外的停车带上
@@ -184,17 +186,35 @@ export function build(app){
   for (const [x, z] of PLAN.lamps) lanternLamp(app, x, z, { lightOffset: [-1.2, 0] });
   for (const z of [-38, -3]) bench(app, stripW(z) - 0.9, z, Math.PI);
 
-  /* ---------- 老子像（OSM 有位置）：石基座上一尊长袍立像，造型是示意 ---------- */
+  /* ---------- 老子像（OSM 有位置）：石基座上一尊长袍立像，双手拢在袖里拱在胸前，长须、发髻，造型是示意 ---------- */
   {
     const [lx, lz] = feat('n13360719876').point;
-    const stone = toon('#b9b2a6'), bronze = toon('#6f6a5f');
-    const g = new THREE.Group(); g.position.set(lx, GROUND_Y, lz); g.rotation.y = Math.PI / 2;   // 面朝 +x（南）
-    const add = (geo, mat, y) => { const m = mesh(geo, mat); m.position.y = y; g.add(m); return m; };
-    add(new THREE.BoxGeometry(3.2, 0.3, 3.2), stone, 0.15);
-    add(new THREE.BoxGeometry(1.7, 1.5, 1.7), stone, 1.05);
-    add(new THREE.CylinderGeometry(0.42, 0.75, 2.1, 10), bronze, 2.85);
-    add(new THREE.SphereGeometry(0.3, 12, 10), bronze, 4.1);
-    add(new THREE.CylinderGeometry(0.12, 0.3, 0.5, 8), bronze, 3.75).scale.set(1, 1, 0.8);
+    const stone = toon('#b9b2a6'), stoneD = toon('#8f887c'), bronze = toon('#6f6a5f'), bronzeD = toon('#5c574d');
+    const g = new THREE.Group(); g.position.set(lx, GROUND_Y, lz); g.rotation.y = Math.PI / 2;   // 局部 +z 是正面，转到 +x（南）
+    const add = (geo, mat, x, y, z) => { const m = mesh(geo, mat); m.position.set(x, y, z); g.add(m); return m; };
+    // 两点之间的一段圆柱（袖子、手臂）
+    const limb = (a, b, r0, r1, mat) => {
+      const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), d = B.clone().sub(A);
+      const m = add(new THREE.CylinderGeometry(r1, r0, d.length(), 10), mat, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2);
+      m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
+      return m;
+    };
+    add(new THREE.BoxGeometry(3.2, 0.3, 3.2), stone, 0, 0.15, 0);
+    add(new THREE.BoxGeometry(1.7, 1.5, 1.7), stone, 0, 1.05, 0);
+    add(new THREE.BoxGeometry(1.9, 0.12, 1.9), stone, 0, 1.86, 0);
+    add(new THREE.BoxGeometry(0.95, 0.42, 0.04), stoneD, 0, 1.12, 0.86);                     // 基座正面的刻字牌
+    add(new THREE.CylinderGeometry(0.44, 0.78, 2.0, 12), bronze, 0, 2.92, 0);                 // 长袍
+    add(new THREE.CylinderGeometry(0.8, 0.82, 0.12, 12), bronzeD, 0, 1.98, 0);                // 袍摆
+    add(new THREE.SphereGeometry(0.5, 12, 8), bronze, 0, 3.86, -0.02).scale.set(1, 0.42, 0.72);   // 肩
+    for (const s of [-1, 1]){
+      limb([s * 0.46, 3.84, 0], [s * 0.3, 3.3, 0.3], 0.14, 0.2, bronze);                    // 上臂
+      limb([s * 0.3, 3.3, 0.3], [s * 0.02, 3.28, 0.5], 0.2, 0.27, bronze);                   // 宽袖口拢到身前
+      limb([s * 0.34, 3.32, 0.32], [s * 0.36, 2.72, 0.36], 0.24, 0.12, bronzeD);             // 垂下的袖摆
+    }
+    add(new THREE.CylinderGeometry(0.13, 0.15, 0.22, 8), bronze, 0, 4.02, 0);                 // 颈
+    add(new THREE.SphereGeometry(0.27, 12, 10), bronze, 0, 4.3, 0.02);                         // 头
+    add(new THREE.SphereGeometry(0.12, 10, 8), bronze, 0, 4.6, -0.06);                         // 发髻
+    add(new THREE.ConeGeometry(0.14, 0.5, 8), bronzeD, 0, 3.915, 0.35).rotation.x = Math.PI - 0.45;   // 长须：从下巴垂到胸口，贴着袍子
     world.add(g);
   }
 
@@ -213,44 +233,96 @@ export function build(app){
   }
 
   /* ---------- 人：树下拍花的、在花下站着的、路上走的、骑车的 ---------- */
+  // 站在绿地上的人都放在草地顶面（0.16）上；拍照的人朝着对面摆姿势的人，摆姿势的人大致朝着镜头
   const at = (off, z) => [sx(off, z), z];
-  for (const [c, p, off, z, r, pose] of [['#2c2c30', '#3b3f4a', -2.2, 6.8, -2.2, 'stand'], ['#e9e2d4', '#2f3340', -1.9, -15.6, -1.9, 'crouch'],
-    ['#3a3f4a', '#25262b', -2.4, -25.2, -2.5, 'stand'], ['#c6d7e8', '#2b2b30', -2.8, 1.0, -0.9, 'stand']]){
-    const [x, zz] = at(off, z); photographer(app, c, p, x, zz, r, pose);
+  const faceTo = (a, b) => Math.atan2(sx(b[0], b[1]) - sx(a[0], a[1]), b[1] - a[1]);   // 朝向 (sin r, cos r) 从 a 指向 b（off, z）
+  const PH1 = [-2.2, 6.8], PO1 = [-5.7, 8.4], PH3 = [-2.9, -26.0], PO3 = [-5.5, -23.6];
+  for (const [c, p, [off, z], r, pose] of [['#2c2c30', '#3b3f4a', PH1, faceTo(PH1, PO1), 'stand'], ['#e9e2d4', '#2f3340', [-1.9, -15.6], -1.9, 'crouch'],
+    ['#3a3f4a', '#25262b', PH3, faceTo(PH3, PO3), 'stand'], ['#c6d7e8', '#2b2b30', [-2.8, 1.0], -0.9, 'stand']]){
+    const [x, zz] = at(off, z); photographer(app, c, p, x, zz, r, pose).position.y = 0.16;
   }
-  for (const [c, p, off, z, r] of [['#f3c9d4', '#e9e4da', -5.7, 8.4, 1.2], ['#ffffff', '#3b4a6b', -5.5, -23.6, 1.4], ['#d9b8a0', '#2e2e33', -5.3, 3.0, 2.2], ['#e9e4da', '#5a4a3a', -5.9, -34.6, 1.5]]){
+  for (const [c, p, off, z, r] of [['#f3c9d4', '#e9e4da', ...PO1, faceTo(PO1, PH1) - 0.35], ['#ffffff', '#3b4a6b', ...PO3, faceTo(PO3, PH3) - 0.3], ['#d9b8a0', '#2e2e33', -5.3, 3.0, 2.2], ['#e9e4da', '#5a4a3a', -5.9, -34.6, 1.5]]){
     const g = person(app, c, p); const [x, zz] = at(off, z); g.position.set(x, 0.16, zz); g.rotation.y = r;
   }
+  // 走路的人：骨骼步态（people.js 的 walker），推车的人手扶车把，车挂在他的 group 里。各条道互不相交，同一条道上的人同向同速：
+  //   路北半边（off 4.8）：两个推车的，往东（-z）走，车在路中线一侧（5.28）——停车带外的路边（off 2.9–3.7）留给漫游镜头和 01、03 机位
+  //   路南半边贴路缘（off 9.25）：两个往西（+z）走的，电瓶车在 off 7.5 往东开，车身 6.64–8.36，和两边的人都隔开 0.6 m 以上
+  //   人行道外侧（off 12.8）：两个往东走的，在香樟树干（外沿 ≤ 12.3）和路南草地之间
+  const seedOf = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return (h >>> 0) % 100000; };
+  const mk = (coat, pants, ph, o = {}) => walker(app, { seed: seedOf(`${coat}|${pants}|stand`), coat, pants, phase: ph, ...o });
+  const W_N = 4.8, W_S = 9.25, W_WALK = 12.8;
   const walkers = [
-    { g: person(app, '#2b2b30', '#2b2b2b'), bike: bike('#2f2f2f', true), off: 3.4, z: 10, dir: -1, speed: 0.6, ph: 0 },
-    { g: person(app, '#c9b79a', '#3b4a6b'), off: 2.9, z: -6, dir: 1, speed: 0.9, ph: 1.3 },
-    { g: person(app, '#4b5563', '#2e2e33'), off: 11.0, z: 22, dir: -1, speed: 0.85, ph: 2.1 },
-    { g: person(app, '#f2d4dc', '#5a4a3a'), off: 3.2, z: -24, dir: 1, speed: 0.75, ph: 0.7 },
-    { g: person(app, '#2f5d8c', '#2f3542'), bike: bike('#f2c230', true), off: 8.9, z: 30, dir: 1, speed: 0.7, ph: 2.9 },
-    { g: person(app, '#e9e4da', '#2b2b30'), off: -11.4, z: 6, dir: -1, speed: 0.8, ph: 1.9, x0: true },
-    { g: person(app, '#7a5c48', '#2e2e33'), off: 12.4, z: 80, dir: 1, speed: 0.8, ph: 0.4 },
+    { w: mk('#2b2b30', '#2b2b2b', 0, { bike: bike('#2f2f2f', true) }), off: W_N, z: 10, dir: -1, speed: 0.6 },
+    { w: mk('#c9b79a', '#3b4a6b', 1.3), off: W_S, z: -6, dir: 1, speed: 0.8 },
+    { w: mk('#4b5563', '#2e2e33', 2.1), off: W_WALK, z: 22, dir: -1, speed: 0.85 },
+    { w: mk('#f2d4dc', '#5a4a3a', 0.7), off: W_S, z: -24, dir: 1, speed: 0.8 },
+    { w: mk('#2f5d8c', '#2f3542', 2.9, { bike: bike('#f2c230', true) }), off: W_N, z: 30, dir: -1, speed: 0.6 },
+    { w: mk('#7a5c48', '#2e2e33', 0.4), off: W_WALK, z: 80, dir: -1, speed: 0.85 },
   ];
-  for (const w of walkers) if (w.bike) world.add(w.bike);
+  // 楼前铺装上来回走的一个人：只走东段楼和玉兰绿地之间，两头绕一个小圈折返（灯泡形掉头：先往绿地一侧拐 90°，再反向绕 270° 回到原路上），
+  // 掉头时也在按步速往前走，脚不打滑。走到 z -43.1 / 9.1 开始掉头，圈往外伸 3R = 1.35 m，人走到的范围仍是 z -44.45 到 10.45（和原来一样）。
+  // 平时离绿地西沿 2.6 m（离楼约 3 m），掉头圈往绿地一侧鼓出 2R = 0.9 m（离绿地还有 1.7 m）；
+  // 侧门台阶伸出墙 3.5 m，走到那里贴着绿地一侧（离绿地 1.5 m）绕过去；侧门小路上踩在路面（0.175）上
+  const FZ = [-43.1, 9.1], TR = 0.45;
+  const ss = (a, b, v) => THREE.MathUtils.smoothstep(v, a, b);
+  const frontD = (z) => 2.6 - 1.1 * ss(-27, -24, z) * (1 - ss(-16.6, -13.6, z));
+  const frontX = (z) => stripW(z) - frontD(z);
+  const frontY = (z) => Math.abs(z - PATH_Z) < 1.2 ? 0.175 : GROUND_Y;
+  const frontYaw = (z, dir) => Math.atan2(dir * (frontX(z + 0.05) - frontX(z - 0.05)) / 0.1, dir);
+  const fw = { w: mk('#e9e4da', '#2b2b30', 1.9), z: 6, dir: -1, speed: 0.8, turn: -1, P: null, T: null, N: null, R: TR };
+  // 掉头圈：P 是起点，T 是原来的行进方向，N 指向绿地（+x 一侧）；s 是圈上走过的弧长。返回 [x, z, 朝向]
+  const turnAt = (s) => {
+    const { P, T, N, R } = fw;
+    let u, v, du, dv;
+    if (s < Math.PI * R / 2){ const a = s / R; u = R * Math.sin(a); v = R - R * Math.cos(a); du = Math.cos(a); dv = Math.sin(a); }
+    else { const b = (s - Math.PI * R / 2) / R; u = 2 * R - R * Math.cos(b); v = R + R * Math.sin(b); du = Math.sin(b); dv = Math.cos(b); }
+    const x = P[0] + u * T[0] + v * N[0], z = P[1] + u * T[1] + v * N[1];
+    return [x, z, Math.atan2(du * T[0] + dv * N[0], du * T[1] + dv * N[1])];
+  };
   const car = shuttle(app);
   let carZ = 20;
-  const ZMIN = Z0 + 3, ZMAX = Z1 - 1, ZSPAN = ZMAX - ZMIN;
+  // 路上、人行道上的人和车从底座一头走出去、另一头走进来：在两头 2.5 m 里缩小淡出（东头在 01 机位身后）
+  const ZMIN = Z0 + 1.5, ZMAX = Z1 - 1, ZSPAN = ZMAX - ZMIN;
   const wrapZ = (z) => ((z - ZMIN) % ZSPAN + ZSPAN) % ZSPAN + ZMIN;
   const edgeFade = (z) => THREE.MathUtils.clamp(Math.min(z - ZMIN, ZMAX - z) / 2.5, 0, 1);
   const carYaw = Math.PI + Math.atan(K);
-  app.onUpdate((dt, T) => {
+  app.onUpdate((dt) => {
     carZ = wrapZ(carZ - dt * 2.2);   // 往东（-z）开，走南侧车道
-    car.position.set(sx(8.2, carZ), 0.08, carZ); car.rotation.y = carYaw; car.scale.setScalar(Math.max(edgeFade(carZ), 0.001));
+    car.position.set(sx(7.5, carZ), 0.08, carZ); car.rotation.y = carYaw; car.scale.setScalar(Math.max(edgeFade(carZ), 0.001));
     for (const w of walkers){
       w.z = wrapZ(w.z + w.dir * w.speed * dt);
-      const f = Math.max(edgeFade(w.z), 0.001);
-      const bob = Math.abs(Math.sin(T * w.speed * 5 + w.ph)) * 0.06;
-      const x = w.x0 ? stripW(w.z) - 2.6 : sx(w.off, w.z);   // x0：楼前铺装上走的
-      const y = !w.x0 && w.off > ROAD[0] && w.off < ROAD[1] ? 0.08 : GROUND_Y;
-      const yaw = (w.dir > 0 ? 0 : Math.PI) + Math.atan(K);
-      w.g.position.set(x, y + bob, w.z); w.g.rotation.y = yaw; w.g.scale.setScalar(f);
-      // 推着单车走
-      if (w.bike){ w.bike.position.set(x + 0.55, y, w.z + w.dir * 0.35); w.bike.rotation.y = yaw; w.bike.scale.setScalar(f); }
+      const g = w.w.group;
+      const y = w.off > ROAD[0] && w.off < ROAD[1] ? 0.08 : GROUND_Y;
+      g.position.set(sx(w.off, w.z), y, w.z);
+      g.rotation.y = (w.dir > 0 ? 0 : Math.PI) + Math.atan(K);
+      g.scale.setScalar(Math.max(edgeFade(w.z), 0.001));
+      w.w.step(dt, w.speed);
     }
+    // 楼前铺装上的人：走到头绕小圈掉头，再往回走。掉头和直走都按 fw.speed 前进、按同一速度迈步
+    const g = fw.w.group;
+    if (fw.turn >= 0){
+      fw.turn += fw.speed * dt;
+      if (fw.turn >= 2 * Math.PI * fw.R){ fw.turn = -1; fw.dir = -fw.dir; fw.z = fw.Q; }
+      else {
+        const [x, z, yaw] = turnAt(fw.turn);
+        g.position.set(x, GROUND_Y, z); g.rotation.y = yaw;
+      }
+    } else {
+      fw.z += fw.dir * fw.speed * dt;
+      if ((fw.dir < 0 && fw.z < FZ[0]) || (fw.dir > 0 && fw.z > FZ[1])){   // 掉头后落在 FZ 外 2R 处，往里走时不再触发
+        // 起点 P 在原路上，终点 Q 是原路上往前 2R 的点；两端都是直线段，T 取 P→Q，圈的半径取 |PQ|/2，掉头后正好落回原路
+        const z0 = THREE.MathUtils.clamp(fw.z, FZ[0], FZ[1]), z1 = z0 + fw.dir * 2 * TR;
+        const P = [frontX(z0), z0], dx = frontX(z1) - P[0], dz = z1 - z0, L = Math.hypot(dx, dz);
+        fw.P = P; fw.T = [dx / L, dz / L]; fw.N = fw.T[1] > 0 ? [fw.T[1], -fw.T[0]] : [-fw.T[1], fw.T[0]]; fw.R = L / 2; fw.Q = z1;
+        fw.turn = 0; fw.z = z0;
+        g.position.set(P[0], GROUND_Y, z0);
+      }
+    }
+    if (fw.turn < 0){
+      g.rotation.y = frontYaw(fw.z, fw.dir);
+      g.position.set(frontX(fw.z), frontY(fw.z), fw.z);
+    }
+    fw.w.step(dt, fw.speed);
   });
 
   /* ---------- 阴影相机 ----------
@@ -285,5 +357,6 @@ export const particles = {
   petal(d, fresh){ const z = magZ(); d.p.set(sx(MAG_OFF + 0.6, z) + gauss() * 2.2, fresh ? rr(0.3, 9) : rr(7, 9.5), z); d.v = rr(0.3, 0.6); },
   leaf(d, fresh){ const s = R() < 0.5, z = s ? magZ() : rr(-60, 60); d.p.set(s ? sx(MAG_OFF, z) + gauss() * 2.4 : sx(CAM_OFF - 1.2, z) + gauss() * 2.5, fresh ? rr(0.3, 11) : rr(8, 12), z); d.v = rr(0.55, 1.0); },
   snow(d, fresh){ d.p.set(rr(X0 + 2, X1 - 1), fresh ? rr(0, 30) : rr(26, 32), rr(Z0 + 1, Z1 - 1)); d.v = rr(0.8, 1.4); },
-  firefly(d){ const z = rr(-60, 60), s = R() < 0.6; d.home.set(s ? rr(stripW(z) + 0.5, sx(-1.6, z)) : sx(rr(14, 26), z), rr(0.5, 2.8), z); d.p.copy(d.home); },
+  // 萤火虫：六成在玉兰绿地的草丛里（只在绿地那段 z 里，绿地北头以外是正门前的铺装），四成在路南草地上
+  firefly(d){ const s = R() < 0.6, z = s ? magZ() : rr(-60, 60); d.home.set(s ? rr(stripW(z) + 0.5, sx(-1.6, z)) : sx(rr(14, 26), z), rr(0.5, 2.8), z); d.p.copy(d.home); },
 };
