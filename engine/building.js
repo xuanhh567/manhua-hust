@@ -359,6 +359,18 @@ export function flushBuildings(app){
   if (st && st.dirty) rebuild(app, st);
 }
 
+// 自由视角的碰撞盒：绕 y 轴转过 rotY 的竖直盒子，登记到 app.colliders（nav.js 每帧和它们做圆柱-盒子碰撞）。
+//   x, z：楼的原点（世界坐标）；lx, lz：盒子中心在楼的局部坐标里的偏移；hx, hz：局部 x、z 方向的半宽
+//   y0, y1：盒子底和顶（世界 y）；y0 缺省到地下，悬空的东西（雨棚、挑檐）给 y0，人可以从底下走过
+//   top：缺省为真，从上面落下来时盒顶可以站人；为假时只当墙（比如墙外一圈阳台的包络，免得站在半空）
+// 返回登记的那一项 { x, z, c, s, hx, hz, y0, y1, top }（x、z 已换成盒子中心的世界坐标，c、s 是 rotY 的余弦、正弦）
+export function addCollider(app, { x, z, rotY = 0, lx = 0, lz = 0, hx, hz, y0 = -Infinity, y1, top = true }){
+  const c = Math.cos(rotY), s = Math.sin(rotY);
+  const o = { x: x + c * lx + s * lz, z: z - s * lx + c * lz, c, s, hx, hz, y0, y1, top };
+  (app.colliders || (app.colliders = [])).push(o);
+  return o;
+}
+
 // 长边沿局部 z，正面朝局部 ±x（face = 1 或 -1）；rotY 把整栋楼转到别的朝向。
 // back: true 时背面也开窗（默认背面只有腰线、勒脚和雨水管，省顶点）。
 // 部件按调用时（准确说是第一次 onApply 时）返回的 Group 的位置和朝向摆放，之后再移动 Group，部件不会跟着动。
@@ -369,6 +381,12 @@ export function building(app, { x, z, len, depth, floors, face, wall, seed, rotY
   const body = mesh(bodyGeo(depth, roofY, len), wallMat(wall)); body.position.y = roofY / 2; g.add(body);
   app.world.add(g);
   st.list.push({ g, len, depth, floors, face, wall, seed, roofY, h, back });
+  // 自由视角不穿楼：墙体（顶到女儿墙）、屋顶楼梯间（和 emitBuilding 里的尺寸对应）；
+  // 正面（背面开窗时也算）二楼以上挑出的阳台（1.2 m）、空调和单元门雨棚包成一层只挡不站的外壳，飞着贴墙走时不会钻进阳台
+  const hx = depth / 2, hz = len / 2, OUT = 1.25;
+  addCollider(app, { x, z, rotY, hx, hz, y1: h });
+  addCollider(app, { x, z, rotY, lx: -face * 0.9, lz: len * 0.22, hx: 1.35, hz: 1.75, y0: roofY, y1: roofY + 0.06 + 2.72 });
+  if (floors > 1) addCollider(app, { x, z, rotY, lx: back ? 0 : face * OUT / 2, hx: hx + (back ? OUT : OUT / 2), hz, y0: FLOOR - 0.15, y1: roofY - 0.6, top: false });
   st.dirty = true;
   return g;
 }

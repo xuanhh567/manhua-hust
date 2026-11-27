@@ -2,7 +2,7 @@
 import { createApp } from '../../engine/core.js';
 import { SEASON, TOD, state } from '../../engine/season.js';
 import { build, particles, GROUND_Y } from './layout.js';
-import { home, spots, roam, roamPeriod, roamFov, roamMm } from './spots.js';
+import { home, spots, roam, roamPeriod, roamFov, roamMm, bounds } from './spots.js';
 
 // 默认画面是「玉兰盛开 + 蓝天」：网址没指定季节、时段时，用春天白天（按钮状态跟着改）
 const [se, td] = (location.hash || '').slice(1).split('-');
@@ -12,6 +12,7 @@ if (!TOD[td]){ state.tod = 'day'; press('data-tod', 'day'); }
 
 try {
   createApp({
+  bounds,
     title: '漫画华科 · 西十二玉兰',
     coords: '30.51°N 114.40°E',
     groundY: GROUND_Y,

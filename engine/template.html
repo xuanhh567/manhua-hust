@@ -72,6 +72,24 @@ button:focus-visible{outline:3px solid #3b7bd6;outline-offset:2px}
 #lbClose{position:absolute;top:calc(env(safe-area-inset-top,0px) + 14px);right:max(16px,env(safe-area-inset-right,0px))}
 .card .solo{align-self:flex-start;font-size:14px;padding:7px 12px}
 
+/* 自由视角：操作说明可以折行；画面上是抓手光标；手机上左下摇杆、右边升降按钮（只在触屏 + 自由视角时出现，压在 dock 上方） */
+.hint.free{white-space:normal;text-align:center;width:max-content;max-width:calc(100% - 32px);box-sizing:border-box;line-height:1.5}
+.in-free #stage canvas{cursor:grab}
+.in-free #stage canvas:active{cursor:grabbing}
+.free-ctl{display:none;position:fixed;z-index:2;bottom:calc(env(safe-area-inset-bottom,0px) + 72px);touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+.touch-ui.in-free .free-ctl{display:block}
+.stick{left:calc(env(safe-area-inset-left,0px) + 18px);width:108px;height:108px;box-sizing:border-box;border-radius:50%;background:rgba(251,245,230,.62);border:2px solid var(--ink);box-shadow:3px 3px 0 var(--ink)}
+.stick::before{content:'';position:absolute;inset:14px;border-radius:50%;border:2px dashed rgba(43,33,29,.32);pointer-events:none}
+.knob{position:absolute;left:50%;top:50%;width:46px;height:46px;margin:-23px 0 0 -23px;box-sizing:border-box;border-radius:50%;background:var(--gold);border:2px solid var(--ink);box-shadow:2px 2px 0 var(--ink);pointer-events:none;will-change:transform}
+.stick.run .knob{background:#e8901c}
+.lift{right:calc(env(safe-area-inset-right,0px) + 18px);flex-direction:column;gap:10px}
+.touch-ui.in-free .lift{display:flex}
+.lift button{width:48px;height:48px;padding:0;border-radius:50%;font-family:var(--font-display);font-size:19px;font-weight:400;touch-action:none}
+.lift button.on,.lift button.on:hover{background:var(--gold)}
+.clean .free-ctl{opacity:.4}
+/* 触屏时操作说明放到标题下面，不压摇杆 */
+.touch-ui.in-free .hint.free{bottom:auto;top:calc(env(safe-area-inset-top,0px) + 92px)}
+
 #still{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
 /* 纯净模式（录屏用）：H 键或长按画面切换，只留画面和短暂的提示 */
 .clean .title,.clean .readout,.clean .dock,.clean .hint,.clean #pins,.clean .card{display:none!important}
@@ -81,9 +99,11 @@ button:focus-visible{outline:3px solid #3b7bd6;outline-offset:2px}
 @media (max-width:640px){
   .title h1{font-size:24px}
   .readout{top:auto;right:auto;left:calc(env(safe-area-inset-left,0px) + 16px);bottom:calc(env(safe-area-inset-bottom,0px) + 74px);font-size:11px}
-  .in-spot .readout{display:none}
+  .in-spot .readout,.in-free .readout{display:none}
   .hint{display:none}
   .hint.show{display:block;white-space:normal;text-align:center;width:calc(100% - 32px);bottom:calc(env(safe-area-inset-bottom,0px) + 70px)}
+  /* 自由视角的说明放到标题下面，不压摇杆 */
+  .in-free .hint.show{bottom:auto;top:calc(env(safe-area-inset-top,0px) + 92px)}
   /* 手机上卡片放顶部，默认折成一行（编号、机位名、回到全景），点卡片头展开贴士 */
   .card{top:calc(env(safe-area-inset-top,0px) + 96px);bottom:auto;left:calc(env(safe-area-inset-left,0px) + 16px);right:calc(env(safe-area-inset-right,0px) + 16px);width:auto;max-width:none;padding:10px 12px;gap:8px}
   .card h2{font-size:18px}
@@ -93,11 +113,21 @@ button:focus-visible{outline:3px solid #3b7bd6;outline-offset:2px}
   .card:not(.open) ul,.card:not(.open) .slot{display:none}
   .card:not(.open){flex-direction:row;align-items:center;justify-content:space-between}
   .card:not(.open) .solo{align-self:center;flex:none}
-  .dock{gap:6px;flex-wrap:nowrap}
+  /* dock 多了「自由」：间距和按钮左右留白收窄一点，375 宽的屏幕一行放得下 */
+  .dock{gap:5px;flex-wrap:nowrap}
   .seg button,.solo{font-size:13px;padding:7px 8px}
+  .dock .seg button,.dock .solo{padding:7px 6px}
   .pin{padding:3px 4px}
   .pin span{display:none}
   .toast{white-space:normal;text-align:center;max-width:calc(100% - 32px);width:max-content}
+}
+/* 360 宽的安卓屏：字号再小一号；更窄（320）时 dock 折成两行 */
+@media (max-width:370px){
+  .dock .seg button,.dock .solo{font-size:12px}
+}
+@media (max-width:340px){
+  .dock{flex-wrap:wrap}
+  .free-ctl{bottom:calc(env(safe-area-inset-bottom,0px) + 110px)}
 }
 </style>
 </head>
@@ -124,6 +154,11 @@ button:focus-visible{outline:3px solid #3b7bd6;outline-offset:2px}
 <div id="lightbox" hidden><img id="lbImg" alt=""><p id="lbNote"></p><button type="button" class="solo" id="lbClose">关闭</button></div>
 
 <p class="hint" id="hint">拖动旋转 · 滚轮或双指缩放 · 点数字进入机位 · H 键隐藏界面</p>
+<div class="free-ctl stick" id="stick" aria-hidden="true"><span class="knob" id="knob"></span></div>
+<div class="free-ctl lift" role="group" aria-label="升降">
+  <button type="button" class="solo" id="liftUp" aria-label="升高" tabindex="-1">升</button>
+  <button type="button" class="solo" id="liftDown" aria-label="降低" tabindex="-1">降</button>
+</div>
 <p class="toast" id="toast" role="status" aria-live="polite" hidden></p>
 
 <nav class="dock" aria-label="场景控制">
@@ -139,6 +174,7 @@ button:focus-visible{outline:3px solid #3b7bd6;outline-offset:2px}
     <button type="button" id="t-night" data-tod="night" aria-pressed="false">夜晚</button>
   </div>
   <button type="button" class="solo" id="roam" aria-pressed="false">漫游</button>
+  <button type="button" class="solo" id="free" aria-pressed="false">自由</button>
 </nav>
 
 <div class="msg" id="msg">正在搭场景…</div>

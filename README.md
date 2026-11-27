@@ -11,7 +11,7 @@
 | [银杏道](docs/ginkgo-alley.html) | 两排高大银杏在头顶交汇成金色隧道，浅色水泥小巷铺满落叶，两侧是灰米色老宿舍楼 |
 | [西十二玉兰](docs/west12-magnolia.html) | 三月的西十二楼前，一排二乔玉兰和白玉兰开成花墙，绿篱外停满电动车，对面的香樟把树冠伸到路上 |
 
-在线访问：开启 GitHub Pages 后，地址是 `https://<用户名>.github.io/manhua-hust/`。
+在线访问：开启 GitHub Pages 后，地址是 `https://<用户名>.github.io/manhua-hust/`。主页是一张按 OpenStreetMap 真实数据画的华科漫画地图，场景以图钉的形式标在它们的真实位置上，点图钉进入场景；还没标定位置的场景列在左边「待标定」里，照样能点进去。
 
 ## 打开
 
@@ -21,7 +21,7 @@
 
 - 季节：`spring` / `summer` / `autumn` / `winter`
 - 时段：`day` / `dusk` / `night`
-- 机位：场景里的机位编号（如 `01`），或 `roam`（漫游）
+- 机位：场景里的机位编号（如 `01`），`roam`（漫游）或 `free`（自由视角）
 
 例如 `ginkgo-alley.html#winter-night-01`。
 
@@ -32,6 +32,7 @@
 - 拖动旋转，滚轮或双指缩放
 - 点数字进入机位：镜头飞到对应位置，旁边给出拍摄建议
 - 漫游：镜头沿路走一遍，适合录屏
+- 自由：在场景里走动和环顾。电脑上 WASD 或方向键走、拖动转视角（点一下画面可锁定鼠标）、Shift 加速、E/空格升、Q/C 降、滚轮变焦；手机上左下摇杆走、拖动画面转视角、双指变焦，右侧按钮升降；Esc 回全景
 - Esc：回到全景
 
 ## 目录
@@ -63,6 +64,14 @@ scenes/<场景 id>/
   main.js            入口
   stills/            没有 WebGL 时显示的静态图
   photos/            机位实拍照片（<机位编号>.jpg，构建时内嵌；版权归作者）
+map/                 主页地图
+  osm/hust.geojson   OpenStreetMap 校区数据
+  data.mjs           把 geojson 精简成内嵌数据（坐标换成米、量化到 0.1 米、道路简化、只留分类和名字）
+  render.js          Canvas 2D 画漫画地图：楼、路、水面、绿地、操场跑道、校区边界、按缩放显示的地名
+  client.js          地图交互、场景图钉和卡片、标定模式
+  page.mjs           拼出单文件主页（build.mjs 和标定工具共用）
+tools/
+  calibrate.mjs      场景位置标定的本地服务
 docs/                构建产物（GitHub Pages 从这里发布）
 ```
 
@@ -70,8 +79,10 @@ docs/                构建产物（GitHub Pages 从这里发布）
 
 ```bash
 npm install
-npm run build              # 构建全部场景到 docs/
+npm run build              # 构建全部场景和主页到 docs/
 node build.mjs ginkgo-alley   # 只构建一个场景
+node build.mjs --index        # 只重建主页地图（docs/index.html）
+node tools/calibrate.mjs      # 在地图上标定场景位置，见下文
 ./shoot.sh /tmp 截图名 1280,800 autumn-dusk-01   # 无头 Chrome 截图
 ./make-stills.sh ginkgo-alley                    # 重新渲染兜底静态图，之后再 build 一次
 ```
@@ -89,7 +100,49 @@ node build.mjs ginkgo-alley   # 只构建一个场景
 
 - `engine/geo.js`：经纬度和场景坐标（米）互相换算。约定：原点在 `{ lat, lon }`，未旋转时 +x 朝东、-z 朝北，`rot` 是场景 -z 轴相对正北的顺时针角（度）
 - `tools/osm_extract.py`：按经纬度裁出周围的真实要素，换算成场景坐标写进 `scenes/<id>/osm.json`，同时画一张俯视预览图核对
-- 每个场景的 `scene.json` 记录 `geo: { lat, lon, rot }`，主页地图按它放图钉
+- 每个场景的 `scene.json` 记录 `geo: { lat, lon, rot }`，主页地图按它放图钉。`geo` 由你在地图上标定（见下一节），不要估个大概填进去
+
+## 在地图上标定场景位置
+
+场景在地图上的位置靠手工对齐：把场景的范围框和框里的楼、路、树行，叠在真实楼的轮廓上对齐，精度能到半米以内、零点几度。
+
+1. 启动标定服务：
+
+   ```bash
+   node tools/calibrate.mjs
+   ```
+
+   终端里会打印网址，浏览器打开 `http://127.0.0.1:5199/?edit`（只监听本机）。
+2. 左边「待标定」里的场景拖到地图上，或者点一下放到当前地图中心。
+3. 放大到看清楼的轮廓，对齐：
+   - 拖框里任意一处或原点十字：移动，按住的那一点跟着光标走
+   - 拖框角上的圆圈：绕框中心旋转，按住 Shift 按 1° 步进；旋转时光标旁边显示角度
+   - 方向键：移动 0.5 米，加 Shift 5 米；`[` `]`：转 0.1°，加 Shift 1°；Ctrl+Z 撤销
+   - 面板里可以直接改纬度、经度、朝向；左下角显示光标处的经纬度和楼名；觉得地名挡眼可以关掉「显示地名」
+   - 金色箭头是场景的 -z 方向（场景主轴），十字是场景原点，框边每 10 米一道刻度
+4. 点「保存」（或 Ctrl+S）：写回 `scenes/<id>/scene.json` 的 `"geo"`（别的字段和两空格缩进不动），并自动跑 `node build.mjs --index` 重建主页。
+5. `npm run build`（或只跑 `node build.mjs --index`），提交 `scenes/*/scene.json` 和 `docs/index.html`。场景页本身不用重建。
+
+没开服务时也能标：直接打开 `docs/index.html?edit`（或线上主页网址加 `?edit`），这时「保存」变成「复制标定数据」，把 `{ "场景 id": { "lat", "lon", "rot" } }` 复制到剪贴板，同时存在这个浏览器里（下次打开 `?edit` 会自动载入草稿）。回到本机把它存成文件，再写回：
+
+```bash
+node tools/calibrate.mjs --apply 标定.json     # 文件名写 - 表示从标准输入读
+```
+
+对齐用的参照写在 `scene.json` 里（场景局部坐标，米，和 `layout.js` 一致）：
+
+```json
+"extent": { "x": [-17, 17], "z": [-43, 43] },
+"landmarks": [
+  { "name": "巷子铺装", "kind": "road", "x": 0, "z": 0, "sx": 15.6, "sz": 86 },
+  { "name": "西侧银杏", "kind": "tree", "x": -4.3, "z": -33, "x2": -4.3, "z2": 38.4 },
+  { "name": "尽头楼", "kind": "building", "x": 0, "z": -39.2, "sx": 30, "sz": 6.6 }
+]
+```
+
+- `extent`：场景底座的范围，画成范围框；没有时用 40 × 40 米的虚线框代替
+- `landmarks`：框里画的示意。带 `sx`、`sz` 的是以 `(x, z)` 为中心、顺着场景坐标轴的矩形（楼、路面、草地）；带 `x2`、`z2` 的是一条线（树行）；只有 `x`、`z` 的是一个点。`kind` 是 `building` / `road` / `green` / `tree`，只影响颜色
+- 新场景照这个格式给出 `extent` 和几处 `landmarks`，楼和路越准，标出来越准
 
 ## 描边原理
 

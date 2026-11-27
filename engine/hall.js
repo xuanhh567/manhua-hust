@@ -3,6 +3,7 @@
 // 部件都是单位盒，按材质收进两个 InstancedMesh（实例色区分）；冬天朝上的面积雪，夜里教室亮灯
 import { THREE, C, mulberry32, toon, mesh, canvasTex } from './ctx.js';
 import { SNOW } from './season.js';
+import { addCollider } from './building.js';
 
 const BAY = 4.2;                       // 开间
 const WIN_W = 3.0, WIN_H = 2.1, SILL = 0.95;
@@ -187,6 +188,17 @@ export function hall(app, { x, z, len, depth, floors, floorH = 3.9, rotY = 0, wa
   for (const t of towers) o.skip.push([t.u - t.w / 2 - 0.4, t.u + t.w / 2 + 0.4, 99]);
   if (entrance) o.skip.push([entrance.u - entrance.w / 2, entrance.u + entrance.w / 2, 0]);
   const hx = depth / 2, hz = len / 2;
+  // 自由视角不穿楼（nav.js）：主楼、凸出的楼梯间、正门雨棚和两根柱子
+  addCollider(app, { x, z, rotY, hx, hz, y1: H });
+  for (const t of towers){
+    const out = (t.out ?? 1.2) + 0.16;
+    addCollider(app, { x, z, rotY, lx: hx + out / 2, lz: -t.u, hx: out / 2, hz: t.w / 2 + 0.15, y1: H + (t.extra ?? 1) * floorH });
+  }
+  if (entrance){
+    const d = entrance.depth || 4, w = entrance.w;
+    addCollider(app, { x, z, rotY, lx: hx + d / 2, lz: -entrance.u, hx: d / 2, hz: w / 2 + 0.05, y0: 4.3, y1: 4.95 });
+    for (const s of [-1, 1]) addCollider(app, { x, z, rotY, lx: hx + d - 0.6, lz: -(entrance.u + s * (w / 2 - 0.6)), hx: 0.3, hz: 0.3, y1: 4.3, top: false });
+  }
   emitFace(B, o, faceFrame(G, Math.PI / 2, hx), len, 'front', rnd);
   emitFace(B, o, faceFrame(G, -Math.PI / 2, hx), len, 'back', rnd);
   emitFace(B, o, faceFrame(G, 0, hz), depth, 'end', rnd);

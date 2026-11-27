@@ -1,4 +1,9 @@
-// 银杏道的全景视角、机位和漫游路线
+// 银杏道的全景视角、机位、漫游路线和自由视角范围
+import { LEN, W } from './layout.js';
+
+// 自由视角能走的范围：草地（底座顶面）x ±W/2、z ±LEN/2；最高高度缺省为长边的 0.6 倍（约 52 m）
+export const bounds = { x: [-W / 2, W / 2], z: [-LEN / 2, LEN / 2] };
+
 export const home = { pos: [3, 25, 76], target: [0, 4.5, -6], fov: 34, azimuth: [-0.32, 0.32] };
 
 // mm：等效 35mm 画幅的焦距，长边对应 36mm（横屏是水平方向，竖屏是竖直方向），nav.js 按屏幕比例换算视角

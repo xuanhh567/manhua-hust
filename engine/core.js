@@ -72,7 +72,9 @@ export function createApp(def){
   const FOG_ORBIT = def.fog?.orbit || [110, 300], FOG_CLOSE = def.fog?.close || [30, 190];
   let fogMix = 0;
   function stepFog(dt){
-    const want = (state.mode === 'spot' || state.mode === 'roam') ? 1 : 0;
+    // 自由视角贴地平视时也收近雾，飞高俯瞰时慢慢回到全景的远雾
+    const want = (state.mode === 'spot' || state.mode === 'roam') ? 1
+      : state.mode === 'free' ? 1 - THREE.MathUtils.smoothstep(camera.position.y - app.groundY, 6, 30) : 0;
     fogMix += (want - fogMix) * (reduceMotion ? 1 : Math.min(1, dt * 2));
     scene.fog.color.copy(cur.fog).lerp(cur.hor, fogMix * 0.5);
     scene.fog.near = THREE.MathUtils.lerp(FOG_ORBIT[0], FOG_CLOSE[0], fogMix);

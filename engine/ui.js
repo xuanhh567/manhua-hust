@@ -1,4 +1,4 @@
-// 页面界面：机位按钮、机位卡片、季节/时段/漫游按钮、读数条、网址直达、纯净模式、没有 WebGL 时的静态图
+// 页面界面：机位按钮、机位卡片、季节/时段/漫游/自由按钮、自由视角的摇杆和升降按钮、读数条、网址直达、纯净模式、没有 WebGL 时的静态图
 import { THREE } from './ctx.js';
 import { SEASON, TOD, state, markDirty } from './season.js';
 
@@ -13,6 +13,7 @@ export function showStills(def){
   const set = (se) => { img.src = F[STILL_OF[se]]; img.alt = `${def.title}，${{ spring: '春天白天', summer: '夏天白天', autumn: '秋天黄昏', winter: '冬天夜晚' }[se]}的渲染画面`; };
   set('autumn'); img.hidden = false; msg.hidden = true;
   $('tod-group').hidden = true; $('roam').hidden = true; $('readout').hidden = true;
+  if ($('free')) $('free').hidden = true;
   const hint = $('hint');
   hint.textContent = '这里打不开 3D，显示的是渲染好的画面 · 用 Chrome 打开可以拖动和漫游';
   hint.classList.add('show');
@@ -27,7 +28,7 @@ const esc = (t) => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;
 export function createUI(app, nav, def){
   const { camera, renderer } = app;
   const V = new THREE.Vector3();
-  const card = $('card'), cHead = $('cHead'), roamBtn = $('roam'), readout = $('readout'), hintEl = $('hint'), toast = $('toast');
+  const card = $('card'), cHead = $('cHead'), roamBtn = $('roam'), freeBtn = $('free'), readout = $('readout'), hintEl = $('hint'), toast = $('toast');
   const groundY = app.groundY ?? 0;
   const phone = typeof matchMedia === 'function' ? matchMedia('(max-width:640px)') : { matches: false };
   let hintSeen = false;   // 用过一次拖动、机位或漫游后，提示条就不再出现
@@ -55,7 +56,8 @@ export function createUI(app, nav, def){
       cancel();
       if (e.pointerType === 'mouse' || down.size > 1) return;
       x0 = e.clientX; y0 = e.clientY;
-      timer = setTimeout(() => { timer = 0; toggleClean(); }, 600);
+      // 自由视角里另一只手按着摇杆或升降按钮时不算长按（拇指停在画面上很常见）
+      timer = setTimeout(() => { timer = 0; if (state.mode === 'free' && (stickId !== null || fin.lift)) return; toggleClean(); }, 600);
     });
     addEventListener('pointermove', (e) => { if (timer && Math.hypot(e.clientX - x0, e.clientY - y0) > 8) cancel(); });
     const up = (e) => { down.delete(e.pointerId); cancel(); };
@@ -135,6 +137,101 @@ export function createUI(app, nav, def){
   $('back').addEventListener('click', () => nav.goHome());
   roamBtn.addEventListener('click', () => nav.setRoam(state.mode !== 'roam'));
 
+  // ---- 自由视角：按钮、操作说明、手机上的摇杆和升降按钮 ----
+  // 触屏（或刚用手指点过画面）时 body 加 touch-ui，摇杆和升降按钮只在 touch-ui + in-free 时出现
+  const body = document.body;
+  if (typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches) body.classList.add('touch-ui');
+  renderer.domElement.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'touch') body.classList.add('touch-ui');
+    else if (e.pointerType === 'mouse') body.classList.remove('touch-ui');
+  });
+  const HINT_ORBIT = hintEl.textContent;
+  const HINT_FREE_DESK = '自由视角：WASD 或方向键走 · 按住拖动，或点一下画面再动鼠标转视角 · Shift 加速 · E/空格升、Q/C 降 · 滚轮变焦 · Esc 退出';
+  const HINT_FREE_TOUCH = '自由视角：左下摇杆走，拖出圈外跑 · 单指拖动画面转视角 · 双指捏合变焦 · 右边按钮升降 · 再点「自由」退出';
+  let freeHintShown = false, freeHintUntil = 0;
+  freeBtn?.addEventListener('click', () => nav.setFree(state.mode !== 'free'));
+
+  const stick = $('stick'), knob = $('knob'), fin = nav.freeInput;
+  let stickId = null, sx = 0, sy = 0, sr = 1;
+  function resetStick(){
+    stickId = null; fin.mx = fin.mz = 0; fin.run = false;
+    if (knob) knob.style.transform = '';
+    stick?.classList.remove('run');
+  }
+  function moveStick(e){
+    const dx = e.clientX - sx, dy = e.clientY - sy, d = Math.hypot(dx, dy), raw = d / sr;
+    const DEAD = 0.12, m = Math.max(0, (Math.min(1, raw) - DEAD) / (1 - DEAD));   // 去掉中间的死区，0–1
+    const k = d > 0 ? m / d : 0;
+    fin.mx = dx * k; fin.mz = -dy * k;
+    fin.run = raw > 1.35;   // 手指拖出圈外：跑
+    stick.classList.toggle('run', fin.run);
+    const v = d > sr ? sr / d : 1;
+    knob.style.transform = `translate(${Math.round(dx * v)}px, ${Math.round(dy * v)}px)`;
+  }
+  if (stick && knob){
+    stick.addEventListener('pointerdown', (e) => {
+      if (stickId !== null) return;
+      e.preventDefault();
+      stickId = e.pointerId;
+      try { stick.setPointerCapture(e.pointerId); } catch (err){}
+      const b = stick.getBoundingClientRect();
+      sx = b.left + b.width / 2; sy = b.top + b.height / 2; sr = Math.max(1, b.width / 2 - 12);
+      moveStick(e);
+    });
+    stick.addEventListener('pointermove', (e) => { if (e.pointerId === stickId) moveStick(e); });
+    const endStick = (e) => { if (e.pointerId === stickId) resetStick(); };
+    stick.addEventListener('pointerup', endStick);
+    stick.addEventListener('pointercancel', endStick);
+    stick.addEventListener('lostpointercapture', endStick);
+    stick.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+  // 升降按钮：按住不放就一直升（降），松手停
+  for (const [id, v] of [['liftUp', 1], ['liftDown', -1]]){
+    const b = $(id);
+    if (!b) continue;
+    let pid = null;
+    b.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      pid = e.pointerId;
+      try { b.setPointerCapture(pid); } catch (err){}
+      fin.lift = v; b.classList.add('on');
+    });
+    const end = (e) => {
+      if (e.pointerId !== pid) return;
+      pid = null; b.classList.remove('on');
+      if (fin.lift === v) fin.lift = 0;
+    };
+    b.addEventListener('pointerup', end);
+    b.addEventListener('pointercancel', end);
+    b.addEventListener('lostpointercapture', end);
+    b.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+  document.addEventListener('pointerlockchange', () => {
+    if (document.pointerLockElement === renderer.domElement) showToast('动鼠标看四周 · Esc 放开鼠标');
+  });
+
+  nav.on('free', (on) => {
+    // 和漫游一样：文字不变，只靠 aria-pressed 的金色底表示正在自由视角，dock 宽度不跳
+    freeBtn?.setAttribute('aria-pressed', String(on));
+    body.classList.toggle('in-free', on);
+    if (on){
+      hintSeen = true; card.hidden = true; body.classList.remove('in-spot');
+      // 操作说明只在第一次进入时显示一会儿
+      if (!freeHintShown){
+        freeHintShown = true;
+        hintEl.textContent = body.classList.contains('touch-ui') ? HINT_FREE_TOUCH : HINT_FREE_DESK;
+        hintEl.classList.add('show', 'free');
+        freeHintUntil = performance.now() + 9000;
+      }
+    } else {
+      freeHintUntil = 0;
+      hintEl.classList.remove('show', 'free');
+      hintEl.textContent = HINT_ORBIT;
+      resetStick(); fin.lift = 0;
+      $('liftUp')?.classList.remove('on'); $('liftDown')?.classList.remove('on');
+    }
+  });
+
   function updateReadout(){
     const s = SEASON[state.season], t = TOD[state.tod];
     readout.textContent = `${def.coords} · ${s.month} · ${t.clock} · ${t.k}`;
@@ -157,11 +254,15 @@ export function createUI(app, nav, def){
     if (e.key === 'Escape'){
       // 纯净模式下先恢复界面，再按一次才回全景
       if (document.body.classList.contains('clean')){ toggleClean(); return; }
-      if (state.mode !== 'orbit'){ if (state.mode === 'roam') nav.setRoam(false); else nav.goHome(); }
+      if (state.mode !== 'orbit'){
+        if (state.mode === 'roam') nav.setRoam(false);
+        else if (state.mode === 'free') nav.setFree(false);
+        else nav.goHome();
+      }
     }
   });
 
-  // 网址直达：#季节-时段-机位，机位可以是 01/02/03 或 roam；带 clean 时隐藏界面（截图用）
+  // 网址直达：#季节-时段-机位，机位可以是 01/02/03、roam 或 free（自由视角，直接站在落地点）；带 clean 时隐藏界面（截图用）
   function applyHash(){
     const parts = (location.hash || '').slice(1).split('-');
     if (parts.includes('clean')) document.body.classList.add('clean');
@@ -171,6 +272,7 @@ export function createUI(app, nav, def){
     const spot = def.spots.find(x => x.id === view);
     if (spot) nav.enterSpot(spot, true);
     else if (view === 'roam') nav.setRoam(true, 0.18);
+    else if (view === 'free') nav.setFree(true, true);
   }
   applyHash();
   addEventListener('hashchange', applyHash);
@@ -182,7 +284,7 @@ export function createUI(app, nav, def){
   return {
     update(){
       const show = state.mode === 'orbit' && !nav.tween;
-      const hideHint = !show || hintSeen;
+      const hideHint = state.mode === 'free' ? performance.now() > freeHintUntil : (!show || hintSeen);
       if (hintEl.hidden !== hideHint) hintEl.hidden = hideHint;
       if (!show){ pinEls.forEach(el => { el.hidden = true; }); return; }
       const W = innerWidth, H = innerHeight, yMax = H - 110;
