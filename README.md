@@ -42,15 +42,17 @@ engine/              通用引擎
   ctx.js             公共工具：随机数、三渲二材质、临时对象
   season.js          四季和时段
   sky.js             天空和云
-  post.js            墨线描边后处理
+  post.js            后处理：墨线描边、丁达尔光束、辉光（网址加 ?fx=high|low|off 切质量）
   particles.js       飘落的叶子、花瓣、雪、萤火虫
   leaf.js            叶形几何
-  ginkgo.js          银杏、玉兰、常绿树；树冠远近渐变；满地落叶
+  ginkgo.js          银杏树冠远近渐变；满地落叶（立体叶片 + 路面落叶层 addLeafLitter）
   building.js        老式宿舍楼
   hall.js            新式教学楼（米黄墙、白窗套、楼梯间、正门雨棚）
   magnolia.js        玉兰：枝头一朵朵杯状花，远看成花簇；四季的花、叶、冬芽；树下落花
   camphor.js         香樟：刷白的树干、圆顶树冠，常绿
-  props.js           路灯、长椅、自行车、电动车、汽车、石碑、人物
+  props.js           路灯和地面光池、长椅、自行车、电动车、汽车、石碑
+  people.js          人物：发型、衣服、背包随种子变化；走路的人有骨骼步态
+  lightfx.js         手绘光柱
   nav.js             镜头：全景、机位、漫游
   ui.js              界面：机位按钮、卡片、季节和时段按钮
   template.html      页面外壳

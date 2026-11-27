@@ -1,8 +1,11 @@
-// 街道道具和人物：方灯笼路灯、铁艺长椅、自行车、电动车、私家车、石碑、行人、摄影者、校园电瓶车
+// 街道道具和人物：方灯笼路灯、铁艺长椅、自行车、电动车、私家车、石碑、行人、摄影者、校园电瓶车（人物的做法在 people.js）
 // 每个道具内部的小零件按材质合并成一两个网格（零件颜色写进顶点色），一件道具只占一两个 draw call
 import { THREE, mulberry32, toon, mesh, canvasTex } from './ctx.js';
 import { SNOW } from './season.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { figure } from './people.js';
+// 人物（静态的人、走路的人、外观）都在 people.js，这里转出，场景照旧从 props.js 引
+export { walker, figure, figureGeometry, makeLook, personMat } from './people.js';
 
 export const lampMat = toon('#fff1cf', { emissive: 0xffc977, emissiveIntensity: 0.2 });
 
@@ -22,8 +25,6 @@ propMat.onBeforeCompile = (sh) => {
   diffuseColor.rgb = mix(diffuseColor.rgb, uSnowCol, snowAmt);
   #include <lights_toon_fragment>`);
 };
-// 人物材质：不积雪
-const personMat = toon(0xffffff, { vertexColors: true });
 
 const POLE = '#26292a', TIRE = '#2d2a2a', METAL = '#b9bdc0';
 
@@ -275,87 +276,18 @@ export function stoneSign(app, { title, sub, x, z, rotY = 0 }){
   return s;
 }
 
-/* ---------- 人物：约 1.73 m，头身比约 1:6.6 ---------- */
-const SKIN = '#f1c9a5', HAIR = '#2b2422', CAM = '#1f1f22', SHOE = '#2a2626';
-const headGeo = new THREE.SphereGeometry(0.13, 14, 10);
-const hairGeo = new THREE.SphereGeometry(0.142, 14, 8, 0, Math.PI * 2, 0, Math.PI * 0.44);
-const handGeo = new THREE.SphereGeometry(0.05, 8, 6);
-const neckGeo = new THREE.CylinderGeometry(0.05, 0.056, 0.12, 8);
-const shoeGeo = new THREE.BoxGeometry(0.11, 0.07, 0.25);
-const torsoGeo = new THREE.CapsuleGeometry(0.17, 0.36, 4, 10);
-const TORSO_S = [1.2, 1, 0.78];   // 肩宽约 0.41 m、胸厚约 0.27 m
-// 头和头发；head 是头心，头发往后扣一点，露出额头和脸
-function addHead(k, head){
-  k.add(headGeo, SKIN, ...head)
-    .add(hairGeo, HAIR, head[0], head[1] + 0.012, head[2] - 0.014, { rot: [-0.32, 0, 0] });
-}
-// 举到眼前的相机：机身加镜头
-function addCam(k, x, y, z){
-  k.add(new THREE.BoxGeometry(0.17, 0.11, 0.1), CAM, x, y, z)
-    .add(new THREE.CylinderGeometry(0.036, 0.036, 0.08, 10), CAM, x, y - 0.005, z + 0.085, { rot: [Math.PI / 2, 0, 0] });
-}
-// pose: stand | crouch | sit；holdCam 为真时双手把相机举到眼前；面朝 +z
-function figure(coat, pants, pose, holdCam){
-  const k = kit();
-  if (pose === 'sit'){
-    // 坐在地上：屈膝，双手搭在膝盖上
-    for (const s of [-1, 1]){
-      k.limb(pants, [s * 0.09, 0.12, -0.04], [s * 0.1, 0.4, 0.34], 0.075)
-        .limb(pants, [s * 0.1, 0.4, 0.34], [s * 0.1, 0.08, 0.56], 0.065)
-        .add(shoeGeo, SHOE, s * 0.1, 0.04, 0.62)
-        .limb(coat, [s * 0.2, 0.6, -0.12], [s * 0.17, 0.42, 0.1], 0.055)
-        .limb(coat, [s * 0.17, 0.42, 0.1], [s * 0.12, 0.44, 0.3], 0.05)
-        .add(handGeo, SKIN, s * 0.12, 0.45, 0.33);
-    }
-    k.add(torsoGeo, coat, 0, 0.4, -0.105, { rot: [-0.1, 0, 0], scale: TORSO_S })
-      .add(neckGeo, SKIN, 0, 0.79, -0.14, { rot: [-0.1, 0, 0] });
-    addHead(k, [0, 0.92, -0.15]);
-  } else if (pose === 'crouch'){
-    // 蹲着拍：脚跟着地，膝盖顶起，上身前倾
-    for (const s of [-1, 1]){
-      k.limb(pants, [s * 0.09, 0.42, -0.2], [s * 0.11, 0.52, 0.18], 0.078)
-        .limb(pants, [s * 0.11, 0.52, 0.18], [s * 0.1, 0.09, 0.02], 0.066)
-        .add(shoeGeo, SHOE, s * 0.1, 0.035, 0.06);
-    }
-    k.add(torsoGeo, coat, 0, 0.68, -0.09, { rot: [0.4, 0, 0], scale: TORSO_S })
-      .add(neckGeo, SKIN, 0, 1.06, 0.07, { rot: [0.3, 0, 0] });
-    addHead(k, [0, 1.18, 0.12]);
-    if (holdCam){
-      for (const s of [-1, 1]) k.limb(coat, [s * 0.2, 0.86, 0], [s * 0.24, 0.92, 0.22], 0.055).limb(coat, [s * 0.24, 0.92, 0.22], [s * 0.09, 1.15, 0.3], 0.05).add(handGeo, SKIN, s * 0.09, 1.16, 0.31);
-      addCam(k, 0, 1.19, 0.32);
-    } else {
-      for (const s of [-1, 1]) k.limb(coat, [s * 0.2, 0.86, 0], [s * 0.16, 0.56, 0.22], 0.055).add(handGeo, SKIN, s * 0.15, 0.53, 0.24);
-    }
-  } else {
-    // 站姿
-    for (const s of [-1, 1]){
-      k.limb(pants, [s * 0.085, 0.84, 0], [s * 0.085, 0.08, 0], 0.07)
-        .add(shoeGeo, SHOE, s * 0.085, 0.035, 0.03);
-    }
-    k.add(torsoGeo, coat, 0, 1.15, 0, { scale: TORSO_S })
-      .add(neckGeo, SKIN, 0, 1.52, 0);
-    addHead(k, [0, 1.62, 0]);
-    if (holdCam){
-      for (const s of [-1, 1]) k.limb(coat, [s * 0.2, 1.42, 0], [s * 0.24, 1.24, 0.15], 0.055).limb(coat, [s * 0.24, 1.24, 0.15], [s * 0.09, 1.58, 0.2], 0.05).add(handGeo, SKIN, s * 0.09, 1.59, 0.21);
-      addCam(k, 0, 1.62, 0.2);
-    } else {
-      for (const s of [-1, 1]) k.limb(coat, [s * 0.215, 1.43, 0], [s * 0.245, 0.87, 0.02], 0.055).add(handGeo, SKIN, s * 0.245, 0.82, 0.02);
-    }
-  }
-  return k;
-}
+/* ---------- 人物：做法在 people.js（三渲二小人，头身比约 6.8，合成一个网格） ---------- */
+// 同样的颜色和姿势长得一样（外观的随机种子取自颜色和姿势）；opts 可以指定 seed、hair、coatType、bag 等，见 makeLook
+const seedOf = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return (h >>> 0) % 100000; };
 // pose: stand | crouch | sit；默认面朝 +z（蹲姿手里有相机）
-export function person(app, coat, pants, pose = 'stand'){
-  hook(app);
-  const cam = pose === 'crouch';
-  const g = assemble(`person|${coat}|${pants}|${pose}|${cam ? 1 : 0}`, () => figure(coat, pants, pose, cam), personMat);
+export function person(app, coat, pants, pose = 'stand', opts = {}){
+  const g = figure(app, { seed: seedOf(`${coat}|${pants}|${pose}`), coat, pants, ...opts }, pose, pose === 'crouch' ? 'camera' : null);
   app.world.add(g); return g;
 }
-// 拿相机的人（站姿和蹲姿都举着相机，坐姿不拿）
-export function photographer(app, coat, pants, x, z, rotY, pose){
-  hook(app);
+// 拿相机的人（站姿和蹲姿都把相机举到眼前，坐姿不拿）
+export function photographer(app, coat, pants, x, z, rotY, pose, opts = {}){
   const cam = pose === 'stand' || pose === 'crouch';
-  const g = assemble(`person|${coat}|${pants}|${pose}|${cam ? 1 : 0}`, () => figure(coat, pants, pose, cam), personMat);
+  const g = figure(app, { seed: seedOf(`${coat}|${pants}|${pose}|cam`), coat, pants, ...opts }, pose, cam ? 'camera' : null);
   g.position.set(x, app.groundY, z); g.rotation.y = rotY; app.world.add(g);
   return g;
 }
