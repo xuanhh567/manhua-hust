@@ -30,6 +30,9 @@ const KIND = {
 const BRANCH = '#3f3633', FUZZ = '#8f8a6e';
 const CAST = 0.7;     // 团团投影的比例：只有七成团块进阴影 pass，地上留得住光斑
 const CUT = 0.15;     // 开天窗：去掉一成半的外层、中层小枝簇（连团块、小枝、花一起去，偏低、偏里的优先），树下仰拍时天从缝隙里透出来
+const CUT_LUMP = 0.4; // 团团模式再多开一些天窗：排名在 CUT 和 CUT_LUMP 之间的小枝簇只去团块（叶片模式、冬天枝条不变），露天、露楼
+// 团块横向、竖向的缩放（乘半径）：横向收窄一点，斜上方远看照样连成片，树下往上看投影小一些，透得出天
+const LUMP_XZ = 0.85, LUMP_Y = 1.0;
 
 /* ---------- 共享 uniform ---------- */
 const MU = {
@@ -95,10 +98,15 @@ function patch(mat, role){
   return mat;
 }
 // 枝干：朝上的面冬天刷白（硬分界）。twig：小枝按 uTwigK 缩短（团团模式有花有叶时收起来，不从团块缝里戳出来）
+// 枝条（非 twig）：团团模式有花有叶时按 aKeep 截短（0 整根收起），不留伸出团块的光杆和杆头
+const KEEP_V = `float kk = mix(aKeep, 1.0, uTwigK);
+      transformed.y *= kk; transformed.xz *= min(1.0, kk * 30.0);`;
 function snowPatch(mat, twig = false){
   mat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, MU);
-    if (twig) sh.vertexShader = 'uniform float uTwigK;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n      transformed.y *= uTwigK;');
+    sh.vertexShader = twig
+      ? 'uniform float uTwigK;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n      transformed.y *= uTwigK;')
+      : 'uniform float uTwigK;\nattribute float aKeep;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n      ' + KEEP_V);
     sh.fragmentShader = 'uniform float uSnow;\nuniform vec3 uSnowC;\n' + sh.fragmentShader.replace('#include <lights_toon_fragment>', `
       float snowUp = step(0.45, inverseTransformDirection(normal, viewMatrix).y) * step(0.05, uSnow);
       diffuseColor.rgb = mix(diffuseColor.rgb, uSnowC, snowUp * min(uSnow * 1.2, 1.0));
@@ -123,6 +131,16 @@ function proxyDepthMat(){
     sh.vertexShader = 'uniform float uLumpS;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n      transformed *= uLumpS;');
   };
   m.customProgramCacheKey = () => 'mag-proxy-depth';
+  return m;
+}
+// 枝条的阴影深度材质：跟主 pass 一样按 aKeep 截短，收起的枝条不留影子
+function keepDepthMat(){
+  const m = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uTwigK = MU.uTwigK;
+    sh.vertexShader = 'uniform float uTwigK;\nattribute float aKeep;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n      ' + KEEP_V);
+  };
+  m.customProgramCacheKey = () => 'mag-branch-depth';
   return m;
 }
 
@@ -163,13 +181,14 @@ function flowerGeo(){
   }
   return g;
 }
-// 花簇：一个细分球面上鼓出 10 个圆包（偏向上半球），像一团菜花；表面圆滑，只在包和包之间的凹缝出墨线。
+// 花簇：一个细分球面上鼓出 N 个圆包（偏向上半球），像一团菜花；表面圆滑，只在包和包之间的凹缝出墨线。
 // aPuff 记每个顶点所在圆包的「鼓起程度 × 这个包的随机数」，片元里包顶偏白（远看像一朵朵花）。单位大小，外缘约在半径 1 处
-function puffGeo(){
+// 团块小（半径半米上下）、数量多，用 2 级细分（180 面）+ 8 个宽一点的包就够圆
+function puffGeo(detail = 2, N = 8, pw = 5){
   const rnd = mulberry32(31);
-  let g = new THREE.IcosahedronGeometry(1, 3); g.deleteAttribute('normal'); g.deleteAttribute('uv');
+  let g = new THREE.IcosahedronGeometry(1, detail); g.deleteAttribute('normal'); g.deleteAttribute('uv');
   g = mergeVertices(g);
-  const N = 10, cs = [];
+  const cs = [];
   for (let i = 0; i < N; i++){
     const y = 1 - 1.55 * (i + 0.5) / N, rr = Math.sqrt(Math.max(0, 1 - y * y)), a = i * 2.39996;
     cs.push({ d: V(Math.cos(a) * rr, y, Math.sin(a) * rr).normalize(), h: rnd(), k: 0.85 + rnd() * 0.3 });
@@ -180,7 +199,7 @@ function puffGeo(){
     let best = 0, bh = 0;
     for (const c of cs){
       const t = Math.max(0, v.dot(c.d));
-      const b = Math.pow(t, 9) * c.k;           // 包的形状：越靠近包心越鼓
+      const b = Math.pow(t, pw) * c.k;          // 包的形状：越靠近包心越鼓
       if (b > best){ best = b; bh = c.h; }
     }
     const r = 0.7 + 0.3 * best;
@@ -209,56 +228,63 @@ function leafGeo(){
 /* ---------- 长一棵树的骨架 ----------
  * 树干在 1.4–2.0 m 处分成 4–6 根主枝；主枝分 3 根二级枝，二级枝分 3 根三级枝，三级枝分 2–3 根末梢枝；
  * 二、三级枝中段还斜着长出带一簇小枝的侧枝。每簇 3–7 根小枝，四成小枝中段再分一根短枝，梢头开花（冬天是毛茸茸的花芽）
- * 团块分三层：外层（末梢枝那簇）、中层（侧枝那簇）各一团，裹住小枝梢头；内芯 12 团大的把空当填上。团块底不低于 2.4 倍 S，人钻得到树下
- * 所有枝条收在一个椭球树冠里（中心在 0.56 倍树高，横向半径 r，竖向半径 0.43 倍树高）；lean 把树冠整体推向一侧 */
+ * 团块分三层：外层（末梢枝那簇）、中层（侧枝那簇）各两小团，裹住小枝梢头；内芯 12 处各两团把空当填上。团块底不低于 2.4 倍 S，人钻得到树下
+ * 所有枝条收在一个椭球树冠里（中心在 0.56 倍树高，横向半径 r，竖向半径 0.43 倍树高）；lean 把树冠整体推向一侧
+ * 团块的大小、位置用另一个随机数（lrnd），枝条骨架的随机序列和以前一样（叶片模式、冬天的枝条不变） */
 function grow(t, ti, out){
   const rnd = mulberry32(t.seed ?? (ti * 7919 + 13)), lr = (a, b) => a + (b - a) * rnd();
+  const lrnd = mulberry32((t.seed ?? (ti * 7919 + 13)) + 4242), lr2 = (a, b) => a + (b - a) * lrnd();
   const S = t.h / 9;
   const base = V(t.x, t.y, t.z);
   const cc = V(t.x + (t.lean?.[0] || 0), t.y + t.h * 0.56, t.z + (t.lean?.[1] || 0));
   const ry = t.h * 0.43, rxz = t.r;
   const inside = (p) => ((p.x - cc.x) / rxz) ** 2 + ((p.y - cc.y) / ry) ** 2 + ((p.z - cc.z) / rxz) ** 2;
   const yMin = base.y + 2.4 * S;
-  const lumps = [];
+  const clusters = [], own = [];
   const fork = lr(1.4, 2.0) * S, r0 = 0.13 * S * (t.r / 4.2);
   const tdir = V(lr(-0.08, 0.08), 1, lr(-0.08, 0.08)).normalize();
-  out.segs.push({ p: base.clone(), dir: tdir, len: fork + 0.15, r: r0 });
+  out.segs.push({ p: base.clone(), dir: tdir, len: fork + 0.15, r: r0, keep: 1 });
   const top = base.clone().addScaledVector(tdir, fork);
   const e = V();
+  // 团块大小按离树干的远近加权：外圈大（最多 1.45 倍）、贴着树干的小，远看外轮廓饱满，树下往上看中间透天
+  const hk = (q) => clamp(1 + 0.65 * (2 * clamp(Math.hypot(q.x - cc.x, q.z - cc.z) / rxz, 0, 1) - 1), 0.3, 1.45);
+  const lump = (p, r, layer) => ({ p, r, ti, rot: lrnd() * 6.28, tilt: lr2(-0.3, 0.3), v: lr2(-1, 1), layer });
 
-  function branch(p, d, len, r, lvl){
+  // par：母枝（记下这根枝条长在母枝的哪儿，团团模式截短母枝用），f：长在母枝长度的几成处
+  function branch(p, d, len, r, lvl, par, f){
     let L = len;
     for (let k = 0; k < 8; k++){ e.copy(p).addScaledVector(d, L); if (inside(e) < 1 || L < 0.3) break; L *= 0.82; }
-    const seg = { p: p.clone(), dir: d.clone(), len: L, r };
-    out.segs.push(seg);
+    const seg = { p: p.clone(), dir: d.clone(), len: L, r, kids: [] };
+    out.segs.push(seg); own.push(seg);
+    if (par) par.kids.push({ s: seg, f });
     // 末梢枝：这簇被开天窗去掉时末梢枝也一起去，树冠底下不留一把光杆
-    if (lvl >= 4 || L < 0.45){ twigCluster(p, d, L, 5 + Math.floor(rnd() * 3), 0).seg = seg; return; }
+    if (lvl >= 4 || L < 0.45){ twigCluster(p, d, L, 5 + Math.floor(rnd() * 3), 0, seg); return; }
     // 侧花枝：第 2、3 级枝条中段斜着长出短枝，梢头也开花，树冠中层才不空
     if (lvl >= 2){
       const ns = lvl === 2 ? 2 : (rnd() < 0.5 ? 1 : 2);
       for (let k = 0; k < ns; k++){
-        const q = p.clone().addScaledVector(d, L * lr(0.25, 0.85));
+        const fs = lr(0.25, 0.85), q = p.clone().addScaledVector(d, L * fs);
         const o = q.clone().sub(cc); o.y *= 0.3; o.normalize();
         const sd = d.clone().multiplyScalar(0.3).addScaledVector(o, 0.7).add(V(lr(-0.4, 0.4), lr(0.2, 0.8), lr(-0.4, 0.4))).normalize();
         const sl = lr(0.55, 1.0) * S;
         const side = { p: q, dir: sd, len: sl, r: Math.max(r * 0.42, 0.022 * S) };
-        out.segs.push(side);
-        twigCluster(q, sd, sl, 3 + (rnd() < 0.5 ? 1 : 0), 1).seg = side;    // 这簇被去掉时侧枝也一起去，不留光杆
+        out.segs.push(side); own.push(side); seg.kids.push({ s: side, f: fs });
+        twigCluster(q, sd, sl, 3 + (rnd() < 0.5 ? 1 : 0), 1, side);    // 这簇被去掉时侧枝也一起去，不留光杆
       }
     }
     const nc = lvl <= 2 ? 3 : (rnd() < 0.5 ? 2 : 3);
     for (let c = 0; c < nc; c++){
-      const q = p.clone().addScaledVector(d, L * (c === 0 ? 1 : lr(0.45, 0.9)));
+      const fc = c === 0 ? 1 : lr(0.45, 0.9), q = p.clone().addScaledVector(d, L * fc);
       const o = q.clone().sub(cc); o.y = 0;
       if (o.lengthSq() < 1e-4) o.set(rnd() - 0.5, 0, rnd() - 0.5);
       o.normalize();
       const nd = d.clone().multiplyScalar(c === 0 ? 0.8 : 0.5).add(V(lr(-0.8, 0.8), lr(-0.3, 0.35), lr(-0.8, 0.8))).addScaledVector(o, 0.4).normalize();
-      branch(q, nd, len * lr(0.58, 0.72), r * 0.6, lvl + 1);
+      branch(q, nd, len * lr(0.58, 0.72), r * 0.6, lvl + 1, seg, fc);
     }
   }
-  // 末梢枝上的小枝和梢头的花；这一簇算一团花云
-  // layer：0 外层（末梢枝），1 中层（侧枝），2 内芯
-  function twigCluster(p, d, L, nt, layer){
+  // 末梢枝上的小枝和梢头的花；这一簇算一个小枝簇（团团模式是两小团花云）
+  // layer：0 外层（末梢枝），1 中层（侧枝），2 内芯；seg 是这簇长在上面的枝条
+  function twigCluster(p, d, L, nt, layer, seg){
     const pts = [], t0 = out.twigs.length, p0 = out.tips.length;
     for (let k = 0; k < nt; k++){
       const q = p.clone().addScaledVector(d, L * lr(0.3, 1.0));
@@ -286,23 +312,62 @@ function grow(t, ti, out){
         pts.push(tip3);
       }
     }
-    // 团块裹住这一簇小枝的梢头，往枝条那边收一点
+    // 开天窗排名、「垂得太低」还按整簇一个大团来算（和以前一样，所以叶片模式和冬天去掉的小枝不变）
+    const anchor = p.clone().addScaledVector(d, L * 0.6);
     const c = pts.reduce((a, b) => a.add(b), V()).multiplyScalar(1 / pts.length);
     let rad = 0; for (const q of pts) rad = Math.max(rad, q.distanceTo(c));
-    c.lerp(p.clone().addScaledVector(d, L * 0.6), 0.2);
-    const r = Math.max(0.62 * S, rad * 1.1);
-    const l = { p: c, r, ti, rot: rnd() * 6.28, tilt: lr(-0.3, 0.3), v: lr(-1, 1), layer, u: rnd() };
-    l.tw = [t0, out.twigs.length]; l.tp = [p0, out.tips.length];
-    l.low = c.y - r * 0.6 < yMin;     // 垂得比人头还低的那簇整簇不要
-    lumps.push(l);
-    return l;
+    c.lerp(anchor, 0.2);
+    rnd(); lr(-0.3, 0.3); lr(-1, 1);       // 以前单个大团的朝向、色差，照旧取掉，后面枝条的随机序列不变
+    const cl = { p: c, layer, u: rnd(), seg, lumps: [], tw: [t0, out.twigs.length], tp: [p0, out.tips.length] };
+    cl.low = c.y - Math.max(0.62 * S, rad * 1.1) * 0.6 < yMin;     // 垂得比人头还低的那簇整簇不要
+    // 团块：梢头按最远点采样挑出最多三个，各自就近成一小团，颗粒细一些，看得出一簇簇花
+    let a = pts[0], b = pts[1], far = -1;
+    for (const x of pts) for (const y of pts){ const dd = x.distanceToSquared(y); if (dd > far){ far = dd; a = x; b = y; } }
+    const sd = [a, b];
+    while (sd.length < 3 && sd.length < pts.length){
+      let bx = null, bd = -1;
+      for (const x of pts){ const dm = Math.min(...sd.map(y => x.distanceToSquared(y))); if (dm > bd){ bd = dm; bx = x; } }
+      sd.push(bx);
+    }
+    const gs = sd.map(() => []);
+    for (const x of pts){ let bi = 0; for (let i = 1; i < sd.length; i++) if (x.distanceToSquared(sd[i]) < x.distanceToSquared(sd[bi])) bi = i; gs[bi].push(x); }
+    for (const g of gs){
+      if (!g.length) continue;
+      const gc = g.reduce((s, x) => s.add(x), V()).multiplyScalar(1 / g.length);
+      let gr = 0; for (const x of g) gr = Math.max(gr, x.distanceTo(gc));
+      gc.lerp(anchor, 0.25);
+      cl.lumps.push(lump(gc, Math.max(lr2(0.43, 0.51) * S * hk(gc), gr * 0.9), layer));
+    }
+    // 枝梢藏进团块：离最近那团太远（团块压扁过、有凹缝，按 0.68 / 0.64 倍半径的椭球算）就把那团往枝梢挪，不留伸出来的杆头
+    const tipE = p.clone().addScaledVector(d, L);
+    let nl = null, nk = 1e9;
+    for (const l of cl.lumps){
+      const k = Math.hypot((tipE.x - l.p.x) / (0.68 * LUMP_XZ), (tipE.y - l.p.y) / (0.64 * LUMP_Y), (tipE.z - l.p.z) / (0.68 * LUMP_XZ)) / l.r;
+      if (k < nk){ nk = k; nl = l; }
+    }
+    if (nk > 0.6) nl.p.sub(tipE).multiplyScalar(0.6 / nk).add(tipE);
+    for (const l of cl.lumps) l.p.y = Math.max(l.p.y, yMin + 0.6 * l.r);
+    seg.cl = cl;
+    clusters.push(cl);
   }
 
-  // 树冠内芯：12 团大一点的团块把各簇之间的空当填上，远看连成一整片
+  // 树冠内芯：12 处、每处两团中等大小的团块（整体压低一点）把各簇之间的空当填上，远看连成一整片（比外层大，但不再是一整块大软糖，树下仰拍透得出天）
   for (let j = 0; j < 12; j++){
     const a = j * 2.39996 + lr(-0.3, 0.3), u = lr(0.25, 0.68);
     const p = V(cc.x + Math.cos(a) * rxz * u, cc.y + lr(-0.2, 0.5) * ry, cc.z + Math.sin(a) * rxz * u);
-    lumps.push({ p, r: lr(1.3, 1.7) * S * (rxz / 4.2), ti, rot: rnd() * 6.28, tilt: lr(-0.3, 0.3), v: lr(-1, 0.4), layer: 2, u: rnd() });
+    const R = lr(1.3, 1.7) * S * (rxz / 4.2);
+    rnd(); lr(-0.3, 0.3); lr(-1, 0.4); rnd();     // 以前单个大团的朝向、色差，照旧取掉
+    const cl = { p, layer: 2, low: false, lumps: [] };
+    const a1 = lrnd() * 6.283;
+    for (let k = 0; k < 2; k++){
+      const ak = a1 + k * 3.1416 + lr2(-0.4, 0.4);
+      const o = V(Math.cos(ak), lr2(-0.4, 0.4), Math.sin(ak)).normalize().multiplyScalar(R * 0.5);
+      const q = p.clone().add(o); q.y -= 0.1 * ry;
+      const l = lump(q, R * lr2(0.44, 0.5) * hk(q) * (1 - 0.85 * clamp((q.y - cc.y) / ry, -1, 1)), 2);     // 内芯偏高的团小、偏低的大：树下仰拍时正上方透天
+      l.v = Math.min(l.v, 0.4);
+      cl.lumps.push(l);
+    }
+    clusters.push(cl);
   }
   const n = t.leaders ?? (4 + Math.floor(rnd() * 2.5));
   const a0 = rnd() * 6.283;
@@ -310,21 +375,38 @@ function grow(t, ti, out){
     const a = a0 + i * 6.283 / n + lr(-0.3, 0.3), th = lr(0.3, 0.8);
     const d = V(Math.sin(th) * Math.cos(a), Math.cos(th), Math.sin(th) * Math.sin(a));
     if (t.lean) d.add(V(t.lean[0], 0, t.lean[1]).multiplyScalar(0.06)).normalize();
-    branch(top, d, lr(0.34, 0.44) * t.h, r0 * 0.62, 1);
+    branch(top, d, lr(0.34, 0.44) * t.h, r0 * 0.62, 1, null, 1);
   }
-  // 开天窗：外层、中层团块里按「随机 + 偏低 + 靠树干」打分，去掉分最高的 CUT 那一份（内芯不动）
-  const shell = lumps.filter(l => l.layer < 2 && !l.low);
-  for (const l of shell){
-    const low = 1 - clamp((l.p.y - yMin) / (2 * ry), 0, 1);
-    const inner = 1 - clamp(Math.hypot(l.p.x - cc.x, l.p.z - cc.z) / rxz, 0, 1);
-    l.key = l.u + 0.45 * low + 0.3 * inner;
+  // 开天窗：外层、中层小枝簇按「随机 + 偏低 + 靠树干」打分，分最高的 CUT 那一份整簇去掉（内芯不动）；
+  // 接下来到 CUT_LUMP 的那一份只在团团模式里去掉团块
+  const shell = clusters.filter(c => c.layer < 2 && !c.low);
+  for (const c of shell){
+    const low = 1 - clamp((c.p.y - yMin) / (2 * ry), 0, 1);
+    const inner = 1 - clamp(Math.hypot(c.p.x - cc.x, c.p.z - cc.z) / rxz, 0, 1);
+    c.key = c.u + 0.45 * low + 0.3 * inner;
   }
-  const cut = new Set(shell.slice().sort((a, b) => b.key - a.key).slice(0, Math.round(shell.length * CUT)));
-  for (const l of lumps){
-    if (!cut.has(l) && !l.low){ out.lumps.push(l); continue; }
-    for (let i = l.tw[0]; i < l.tw[1]; i++) out.twigs[i].dead = true;
-    for (let i = l.tp[0]; i < l.tp[1]; i++) out.tips[i].dead = true;
-    if (l.seg) l.seg.dead = true;
+  const order = shell.slice().sort((a, b) => b.key - a.key);
+  const cut = new Set(order.slice(0, Math.round(shell.length * CUT)));
+  const cutL = new Set(order.slice(0, Math.round(shell.length * CUT_LUMP)));
+  for (const c of clusters){
+    c.gone = cut.has(c) || c.low; c.lumpGone = c.gone || cutL.has(c);
+    if (!c.lumpGone) out.lumps.push(...c.lumps);
+    if (!c.gone) continue;
+    for (let i = c.tw[0]; i < c.tw[1]; i++) out.twigs[i].dead = true;
+    for (let i = c.tp[0]; i < c.tp[1]; i++) out.tips[i].dead = true;
+    if (c.seg) c.seg.dead = true;
+  }
+  // 团团模式（有花有叶时）枝条只画到它钻进团块的地方（按团块凹缝那么大的椭球算，杆头藏在团块表面里面）；
+  // 后面还要接到露在外面的子枝、侧枝的，画到最后那根子枝为止。整根都埋在团块里的收起，团块上不留一截截黑棍、黑点
+  const kept = out.lumps.filter(l => l.ti === ti);
+  const inL = (x) => kept.some(l => ((x.x - l.p.x) / (0.66 * LUMP_XZ * l.r)) ** 2 + ((x.y - l.p.y) / (0.6 * LUMP_Y * l.r)) ** 2 + ((x.z - l.p.z) / (0.66 * LUMP_XZ * l.r)) ** 2 < 1);
+  const entry = (s) => { for (let k = 0; k <= 20; k++) if (inL(e.copy(s.p).addScaledVector(s.dir, s.len * k / 20))) return k / 20; return 1; };
+  for (let i = own.length - 1; i >= 0; i--){
+    const s = own[i];
+    if (s.dead || s.cl?.lumpGone){ s.keep = 0; continue; }
+    let k = entry(s);
+    for (const { s: c, f } of s.kids || []) if (c.keep > 0) k = Math.max(k, f);
+    s.keep = k < 0.04 ? 0 : k;
   }
   return { S, rnd, lr };
 }
@@ -349,6 +431,8 @@ export function plantMagnolias(app, trees){
   const branchMat = snowPatch(toon(BRANCH));
   const segI = new THREE.InstancedMesh(segGeo, branchMat, out.segs.length);
   out.segs.forEach((b, i) => { M.compose(b.p, _q.setFromUnitVectors(UP, b.dir), SC.set(b.r, b.len, b.r)); segI.setMatrixAt(i, M); });
+  segGeo.setAttribute('aKeep', new THREE.InstancedBufferAttribute(Float32Array.from(out.segs, b => b.keep ?? 1), 1));
+  segI.customDepthMaterial = keepDepthMat();
   const twigI = new THREE.InstancedMesh(twigGeo, snowPatch(toon(BRANCH), true), Math.max(1, out.twigs.length));
   out.twigs.forEach((b, i) => { M.compose(b.p, _q.setFromUnitVectors(UP, b.dir), SC.set(b.r, b.len, b.r)); twigI.setMatrixAt(i, M); });
   segI.castShadow = true; segI.receiveShadow = true; twigI.castShadow = false; twigI.receiveShadow = true;
@@ -420,7 +504,7 @@ export function plantMagnolias(app, trees){
   const lumpI = new THREE.InstancedMesh(puffGeo(), lumpMat, Math.max(1, lumps.length));
   lumps.forEach(({ l }, i) => {
     const k = KIND[trees[l.ti].kind] || KIND.pink;
-    M.compose(l.p, _q.setFromEuler(tmp.E.set(l.tilt, l.rot, l.tilt * 0.7)), SC.set(l.r, l.r * 0.78, l.r)); lumpI.setMatrixAt(i, M);
+    M.compose(l.p, _q.setFromEuler(tmp.E.set(l.tilt, l.rot, l.tilt * 0.7)), SC.set(l.r * LUMP_XZ, l.r * LUMP_Y, l.r * LUMP_XZ)); lumpI.setMatrixAt(i, M);
     lumpI.setColorAt(i, col.set(k.lump).offsetHSL(l.v * 0.012, 0, l.v * 0.05));
   });
   lumpI.castShadow = false; lumpI.receiveShadow = true; lumpI.frustumCulled = false;

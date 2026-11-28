@@ -15,12 +15,14 @@ import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 const { clamp, smoothstep } = THREE.MathUtils;
 
-// 季节色：dark 老叶，fresh 新叶（freshK 是新叶的比例，新叶多在树冠上半），red 换叶时铜红色的嫩叶（redK 比例，多在朝上朝外的梢头）
+// 季节色：dark 老叶，fresh 新叶（freshK 是新叶的比例，新叶多在树冠上半），red 换叶时的红叶（redK 比例，多在朝上朝外的梢头）
+// spring（换叶）：fa 新叶混得多一点（嫩黄绿，不发灰）；rc 红叶只染团块朝上的那一面（朝上的顶盖用明亮的朱红，团块底下仍是绿的，
+//   树下仰拍看不到红绿混出来的土褐色）；其他季节 fa = 1、rc = 0，和原来一样整团混
 const SEASON_C = {
-  spring: { dark: '#3f6e36', fresh: '#9cc04e', freshK: 0.3, red: '#cf4f32', redK: 0.08 },
-  summer: { dark: '#35662f', fresh: '#5c9440', freshK: 0.2, red: '#8f5a34', redK: 0 },
-  autumn: { dark: '#3b6533', fresh: '#7f8f3c', freshK: 0.15, red: '#8f6a3a', redK: 0.015 },
-  winter: { dark: '#3a5c38', fresh: '#5c7350', freshK: 0.1, red: '#6f6a40', redK: 0 },
+  spring: { dark: '#3f6e36', fresh: '#b2d44a', freshK: 0.3, red: '#c9472e', redK: 0.05, fa: 1.3, rc: 1 },
+  summer: { dark: '#35662f', fresh: '#5c9440', freshK: 0.2, red: '#8f5a34', redK: 0, fa: 1, rc: 0 },
+  autumn: { dark: '#3b6533', fresh: '#7f8f3c', freshK: 0.15, red: '#8f6a3a', redK: 0.015, fa: 1, rc: 0 },
+  winter: { dark: '#3a5c38', fresh: '#5c7350', freshK: 0.1, red: '#6f6a40', redK: 0, fa: 1, rc: 0 },
 };
 // 叶片模式：每个团块按半径² 撒这么多候选叶片，藏在别的团块里面的扔掉
 const LEAF_DENS = 100;
@@ -28,7 +30,7 @@ const LEAF_DENS = 100;
 // 共享 uniform：季节色、积雪、逆光透光（uSunV 视空间里指向太阳的方向，uTrans 强度）、uDay 白天程度（叶片高光用）
 const U = {
   uDark: { value: C('#3f6e36') }, uFresh: { value: C('#a6bf52') }, uRed: { value: C('#b0573a') },
-  uFreshK: { value: 0.3 }, uRedK: { value: 0.1 },
+  uFreshK: { value: 0.3 }, uRedK: { value: 0.1 }, uFreshA: { value: 1 }, uRedCap: { value: 0 },
   uSnow: { value: 0 }, uSnowC: { value: SNOW },
   uSunV: { value: new THREE.Vector3(0, 0, -1) }, uTrans: { value: 0 }, uDay: { value: 1 },
 };
@@ -40,18 +42,32 @@ function camphorPatch(mat, role){
   mat.onBeforeCompile = (sh) => {
     emissiveByInstanceColor(sh);
     Object.assign(sh.uniforms, U);
-    sh.vertexShader = 'uniform vec3 uDark, uFresh, uRed;\nuniform float uFreshK, uRedK;\n' + sh.vertexShader.replace('#include <color_vertex>', `#include <color_vertex>
+    const w0 = role === 'leaf' ? '0.75' : role === 'core' ? '0.0' : '0.6';   // 整团混红叶的比例（春天以外）
+    const capT = role === 'leaf' ? '0.0' : '0.6', capW = role === 'leaf' ? '0.8' : role === 'core' ? '0.0' : '0.75';   // 春天：法线朝上超过 capT 的地方染红，浓度 capW
+    sh.vertexShader = 'uniform vec3 uDark, uFresh, uRed;\nuniform float uFreshK, uRedK, uFreshA, uRedCap;\nvarying vec3 vRedC;\nvarying float vRedM, vUpN;\n' + sh.vertexShader.replace('#include <color_vertex>', `#include <color_vertex>
+      vRedC = vec3(0.0); vRedM = 0.0; vUpN = 0.0;
       #ifdef USE_INSTANCING_COLOR
-        // 团块只混一部分（整团换色太跳，混一半在暗面也不发灰）；叶片一片片的，可以混多一点
-        vec3 cBase = mix(uDark, uFresh, step(instanceColor.x, uFreshK) * ${role === 'leaf' ? '0.65' : role === 'core' ? '0.4' : '0.5'});
-        cBase = mix(cBase, uRed, step(instanceColor.z, uRedK) * ${role === 'leaf' ? '0.75' : role === 'core' ? '0.0' : '0.6'});
+        // 团块只混一部分（整团换色太跳，混一半在暗面也不发灰）；叶片一片片的，可以混多一点；uFreshA 春天新叶多混一点
+        //   叶片模式的暗芯反过来：春天少混（黄绿压暗成橄榄色，夹在叶片缝里像枯叶）
+        vec3 cBase = mix(uDark, uFresh, min(step(instanceColor.x, uFreshK) * ${role === 'leaf' ? '0.65' : role === 'core' ? '0.4 / (uFreshA * uFreshA)' : '0.5'} * ${role === 'core' ? '1.0' : 'uFreshA'}, 1.0));
+        // 红叶：uRedCap = 0 时整团混；= 1（春天）时只染朝上的一面（团块的顶盖、朝上的叶片），染得浓，是朱红不是褐色。
+        //   顶盖在片元里按插值后的法线硬切（顶点色插值会在红绿之间拉出一圈褐色）
+        float isRed = step(instanceColor.z, uRedK);
+        cBase = mix(cBase, uRed, isRed * ${w0} * (1.0 - uRedCap));
         vColor.xyz = max(cBase * (1.0 + instanceColor.y), vec3(0.0));
+        vRedC = max(uRed * (1.0 + instanceColor.y), vec3(0.0));
+        vRedM = isRed * uRedCap * ${capW};
+        vUpN = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal).y;
       #endif`);
     // 叶片多一道硬高光（香樟叶面有光泽）：太阳的反射方向对着镜头时整片提亮
     const gloss = leaf ? `
       float glint = step(0.88, dot(reflect(-uSunV, normal), toCam));
       totalEmissiveRadiance += (diffuseColor.rgb * 0.7 + vec3(0.10, 0.12, 0.06)) * glint * uDay * 0.5;` : '';
-    sh.fragmentShader = 'uniform float uSnow, uTrans, uDay;\nuniform vec3 uSnowC, uSunV;\n' + sh.fragmentShader
+    sh.fragmentShader = 'uniform float uSnow, uTrans, uDay;\nuniform vec3 uSnowC, uSunV;\nvarying vec3 vRedC;\nvarying float vRedM, vUpN;\n' + sh.fragmentShader
+      .replace('#include <color_fragment>', `#include <color_fragment>
+      float capR = vRedM * step(${capT}, vUpN);
+      diffuseColor.rgb = mix(diffuseColor.rgb, diffuse * vRedC, capR);
+      totalEmissiveRadiance = mix(totalEmissiveRadiance, emissive * vRedC, capR);`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
       vec3 toCam = normalize(vViewPosition);
       float tBack = dot(-toCam, uSunV);
@@ -298,6 +314,7 @@ export function plantCamphors(app, trees){
     first = false;
     U.uDark.value.lerp(td.set(s.dark), k); U.uFresh.value.lerp(tf.set(s.fresh), k); U.uRed.value.lerp(tr.set(s.red), k);
     U.uFreshK.value += (s.freshK - U.uFreshK.value) * k; U.uRedK.value += (s.redK - U.uRedK.value) * k;
+    U.uFreshA.value += (s.fa - U.uFreshA.value) * k; U.uRedCap.value += (s.rc - U.uRedCap.value) * k;
   });
   app.onApply((cur) => {
     const glow = clamp(0.26 - cur.night * 0.3, 0.03, 0.3);
