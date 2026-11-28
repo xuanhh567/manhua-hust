@@ -1,6 +1,7 @@
 // 页面界面：机位按钮、机位卡片、季节/时段/漫游/自由按钮、自由视角的摇杆和升降按钮、读数条、网址直达、纯净模式、没有 WebGL 时的静态图
 import { THREE } from './ctx.js';
 import { SEASON, TOD, state, markDirty } from './season.js';
+import { onLeafStyle, toggleLeafStyle, LEAF_STYLE_LABEL } from './leafstyle.js';
 
 const $ = (id) => document.getElementById(id);
 const STILL_OF = { spring: 'spring-day', summer: 'summer-day', autumn: 'autumn-dusk', winter: 'winter-night' };
@@ -14,6 +15,7 @@ export function showStills(def){
   set('autumn'); img.hidden = false; msg.hidden = true;
   $('tod-group').hidden = true; $('roam').hidden = true; $('readout').hidden = true;
   if ($('free')) $('free').hidden = true;
+  if ($('leafstyle')) $('leafstyle').hidden = true;
   const hint = $('hint');
   hint.textContent = '这里打不开 3D，显示的是渲染好的画面 · 用 Chrome 打开可以拖动和漫游';
   hint.classList.add('show');
@@ -246,11 +248,26 @@ export function createUI(app, nav, def){
     document.querySelectorAll('[data-tod]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
     updateReadout();
   }));
+  // ---- 树叶形状：团团 / 叶片（engine/leafstyle.js），按钮上写的是当前形状，点一下或按 L 切换 ----
+  const leafBtn = $('leafstyle');
+  onLeafStyle((s) => {
+    if (!leafBtn) return;
+    const other = s === 'lump' ? 'leaf' : 'lump';
+    leafBtn.textContent = LEAF_STYLE_LABEL[s];
+    leafBtn.setAttribute('aria-label', `树叶形状：${LEAF_STYLE_LABEL[s]}，点一下换成${LEAF_STYLE_LABEL[other]}`);
+  });
+  function switchLeaf(){
+    const s = toggleLeafStyle();
+    showToast(`树叶：${LEAF_STYLE_LABEL[s]} · L 键切换`);
+  }
+  leafBtn?.addEventListener('click', switchLeaf);
+
   addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const t = e.target;
     if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
     if (e.key === 'h' || e.key === 'H'){ toggleClean(); return; }
+    if ((e.key === 'l' || e.key === 'L') && !e.repeat){ switchLeaf(); return; }
     if (e.key === 'Escape'){
       // 纯净模式下先恢复界面，再按一次才回全景
       if (document.body.classList.contains('clean')){ toggleClean(); return; }

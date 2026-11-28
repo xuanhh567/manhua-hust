@@ -6,6 +6,7 @@ import { createPost, pickFx, FX_LEVELS } from './post.js';
 import { createParticles } from './particles.js';
 import { createNav } from './nav.js';
 import { createUI, showStills } from './ui.js';
+import { getLeafStyle, onLeafStyle, setLeafStyle } from './leafstyle.js';
 
 // def: { title, coords, groundY, home, spots, roam, roamPeriod, roamFov, particles, build(app), fog? }
 //   fog：可选 { orbit: [near, far], close: [near, far] }，全景和机位/漫游时的雾距离（米），缺省 [110, 300] 和 [30, 190]
@@ -63,6 +64,9 @@ export function createApp(def){
     //   可以跟着 dpr 缩放；当前档随时可以读 app.dpr()
     onQuality(f){ hooks.quality.push(f); },
     dpr(){ return renderer.getPixelRatio(); },
+    // 树叶形状开关（'lump' 团团 | 'leaf' 叶片），和直接 import engine/leafstyle.js 是同一份：
+    //   app.leafStyle.get()、app.leafStyle.on(cb) 注册时先回调一次当前值、app.leafStyle.set(s)
+    leafStyle: { get: getLeafStyle, on: onLeafStyle, set: setLeafStyle },
     // 特殊地表：{ inside(x, z) → bool, y, walk, name?, box? }。后登记的优先（汀步、台基盖在水面上）
     //   walk: false —— 水面这类不能站的面：自由视角走不上去（沿边滑开），飞过去可以，但只能降到离它 max(groundY, y) + 2.1 m，
     //     飘落物落到 y 才消失

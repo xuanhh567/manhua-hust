@@ -1,54 +1,72 @@
-// 银杏（以及玉兰、常绿树）：树干、白漆、枝条、树冠；树冠远处是云团，镜头靠近时云团收成内芯、表面长出银杏叶
+// 银杏（以及玉兰、常绿树）：树干、白漆、多级枝条（主枝 → 二级枝 → 小枝 → 短枝）、树冠
+// 树冠有两种形状，由全局开关 engine/leafstyle.js 决定（不随距离变化）：
+//   团团（默认）：一团团圆润的云团，沿整个树冠的外壳、中层、内层分层挂在小枝、二级枝、主枝上
+//   叶片：同样的位置换成一片片细叶（银杏是扇形小叶，常绿树和玉兰是椭圆叶）
 // 另含满地落叶：立体叶片 leafCarpet、贴在地面材质上的落叶层 addLeafLitter
 import { THREE, C, R, rr, toon, tmp, UP, mulberry32, emissiveByInstanceColor } from './ctx.js';
-import { ginkgoGeo, ginkgoLowGeo, lumpyGeo, leafPoints } from './leaf.js';
+import { ginkgoGeo, ginkgoLowGeo, lumpyGeo, leafPoints, petalGeo } from './leaf.js';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { SNOW } from './season.js';
+import { onLeafStyle } from './leafstyle.js';
 
 const EVER = C('#3f6e3c');
-const { clamp, smoothstep } = THREE.MathUtils;
-
-// 树冠专用的随机数：和全局 R 分开，调叶片和天窗时不会挪动场景里其他东西的位置
-const rnd = mulberry32(20261128);
-const lr = (a, b) => a + (b - a) * rnd();
-const lgauss = () => { let u = 0, v = 0; while (!u) u = rnd(); while (!v) v = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+const { clamp, smoothstep, degToRad } = THREE.MathUtils;
 
 // 树冠的共享 uniform
-// 远近渐变（LOD）：按实例到镜头的距离在显卡里缩放；长焦会按比例缩短距离
 // 逆光透光：uSunV 是视空间里指向太阳的方向，uTrans 是透光强度（夜里 0，黄昏最强）
+// 叶片（只给银杏的细叶用）：颜色和季节缩放都在显卡里算，切季节时不用每帧改十几万个实例
+//   uLeafS：树冠缩放（cur.cScale），每片叶子绕所属团块的中心缩放；uLeafHSL：基色的 HSL（线性色彩空间）；uGold：秋天金黄的程度
 const CAN_U = {
-  uCamPos: { value: new THREE.Vector3() }, uNear: { value: 10 }, uFar: { value: 28 }, uZoom: { value: 1 },
   uSunV: { value: new THREE.Vector3(0, 0, -1) }, uTrans: { value: 0 },
+  uLeafS: { value: 1 }, uLeafHSL: { value: new THREE.Vector3() }, uGold: { value: 0 },
 };
 // 两档硬分的透光：视线和太阳方向夹角小于约 57° 一档，小于约 32° 再一档；背光那一面（叶子透光的一面）更亮
-// role：lump 是云团（近处收成内芯，变暗、略偏橙），leaf 是叶片（近处长出来，远处收成 0）
+// role：lump 是云团，leaf 是银杏细叶（颜色和缩放在顶点着色器里算），leafCpu 是常绿树、玉兰的叶片（颜色在 CPU 上算）
 function canopyPatch(mat, role){
-  const transK = role === 'leaf' ? '1.0' : '0.75';
+  const transK = role === 'lump' ? '0.75' : '1.0';
   mat.onBeforeCompile = (sh) => {
     emissiveByInstanceColor(sh);
     Object.assign(sh.uniforms, CAN_U);
-    sh.vertexShader = 'uniform vec3 uCamPos;\nuniform float uNear, uFar, uZoom;\nvarying float vLod;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
-      vLod = 0.0;
-      #ifdef USE_INSTANCING
-        vec3 lodC = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
-        float lodH = fract(sin(float(gl_InstanceID) * 12.9898) * 43758.5453);
-        float lodT = 1.0 - smoothstep(uNear, uFar, distance(lodC, uCamPos) * uZoom * (0.82 + 0.36 * lodH));
-        vLod = lodT;
-        ${role === 'leaf'
-          // 叶片在一段较窄的距离里长出来，不留一大段米粒大小的叶子（远看会变成墨线噪点）
-          ? 'transformed *= smoothstep(0.0, 0.4, lodT);'
-          : 'transformed *= mix(1.0, 0.62, lodT);'}
-      #endif`);
-    sh.fragmentShader = 'uniform vec3 uSunV;\nuniform float uTrans;\nvarying float vLod;\n' + sh.fragmentShader
-      .replace('#include <color_fragment>', `#include <color_fragment>
-      ${role === 'leaf' ? '' : `vec3 lodTint = mix(vec3(1.0), vec3(0.86, 0.78, 0.68), vLod);
-      diffuseColor.rgb *= lodTint; totalEmissiveRadiance *= lodTint;`}`)
+    if (role === 'leaf'){
+      // instanceColor 里存的不是颜色，是这片叶子的色相、亮度偏移：x 秋天的色相偏移，y 春夏的色相偏移，z 亮度偏移
+      // aOff：团块中心在这片叶子局部坐标里的位置，缩放时叶子朝它收（等于整簇叶子绕团块中心缩放）
+      sh.vertexShader = `uniform float uLeafS, uGold;
+uniform vec3 uLeafHSL;
+attribute vec3 aOff;
+float leafHue(float p, float q, float t){
+  t = fract(t);
+  if (t < 1.0 / 6.0) return p + (q - p) * 6.0 * t;
+  if (t < 0.5) return q;
+  if (t < 2.0 / 3.0) return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
+  return p;
+}
+vec3 leafHsl2rgb(vec3 c){
+  if (c.y <= 0.0) return vec3(c.z);
+  float q = c.z <= 0.5 ? c.z * (1.0 + c.y) : c.z + c.y - c.z * c.y, p = 2.0 * c.z - q;
+  return vec3(leafHue(p, q, c.x + 1.0 / 3.0), leafHue(p, q, c.x), leafHue(p, q, c.x - 1.0 / 3.0));
+}
+` + sh.vertexShader
+        .replace('#include <color_vertex>', `#include <color_vertex>
+        #ifdef USE_INSTANCING_COLOR
+          vColor.xyz = leafHsl2rgb(vec3(uLeafHSL.x + mix(instanceColor.y, instanceColor.x, uGold), uLeafHSL.y, clamp(uLeafHSL.z + instanceColor.z, 0.0, 1.0)));
+        #endif`)
+        .replace('#include <begin_vertex>', `#include <begin_vertex>
+        transformed = transformed * uLeafS + aOff * (1.0 - uLeafS);`);
+    }
+    sh.fragmentShader = 'uniform vec3 uSunV;\nuniform float uTrans;\n' + sh.fragmentShader
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
       float tBack = dot(normalize(-vViewPosition), uSunV);
       float tAway = 1.0 - step(0.0, dot(normal, uSunV));
       totalEmissiveRadiance += diffuseColor.rgb * uTrans * ${transK} * (step(0.55, tBack) + step(0.85, tBack)) * 0.22 * (0.35 + 0.65 * tAway);`);
   };
-  mat.customProgramCacheKey = () => 'canopy-' + role;
+  mat.customProgramCacheKey = () => 'canopy2-' + role;
+}
+
+// 树冠里的银杏小叶：扇形，中间一道缺口，6 个三角形（满冠十几万片，用不起 ginkgoLowGeo 的 11 面）
+function ginkgoTinyGeo(){
+  const P = (d, r) => [Math.cos(d * Math.PI / 180) * r, Math.sin(d * Math.PI / 180) * r];
+  const pts = [[0, 0], P(150, 0.9), P(124, 0.96), P(101, 0.92), [0, 0.64], P(79, 0.92), P(56, 0.96), P(30, 0.9)];
+  return new THREE.ShapeGeometry(new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x * 0.6, (y - 0.2) * 0.6))));
 }
 
 // 树枝积雪：朝上的那一面在片元里刷白（硬分界，不用渐变；细枝主要靠这个，粗枝另有积雪条）
@@ -66,7 +84,7 @@ function snowPatch(mat){
 // 枝条上沿的积雪条：和枝条同样的锥度，截面压扁、往上偏，只在上沿露出一道白棱，两侧最多比枝条宽约一成
 // 局部坐标：y 是枝条轴向（0..1），z 是垂直于枝条、尽量朝上的方向
 function snowRidgeGeo(rTop, rBot, seg = 8){
-  const g = new THREE.CylinderGeometry(rTop, rBot, 1, seg, 1); g.translate(0, 0.5, 0);
+  const g = new THREE.CylinderGeometry(rTop, rBot, 1, seg, 1, true); g.translate(0, 0.5, 0);
   const p = g.attributes.position;
   for (let i = 0; i < p.count; i++){
     const y = p.getY(i), rad = rBot + (rTop - rBot) * y;
@@ -75,27 +93,98 @@ function snowRidgeGeo(rTop, rBot, seg = 8){
   g.computeVertexNormals(); return g;
 }
 
+// 一棵银杏的骨架和团块（在树自己的随机数里生成，调一棵树不影响别的树）
+// 主枝沿树干螺旋排开，约六成伸向巷子中间（-side 一侧），朝楼的一侧短而陡；每根主枝两段（先陡后缓，像银杏斜向上的弧）
+// 主枝 → 二级枝（两根侧枝 + 一根顶枝）→ 小枝（每根二级枝 2 根挂团块 + 1 根光枝）→ 短枝（每根小枝 2–3 根，冬天枝条才细密）
+// 团块分三层：外层挂在小枝梢（小），中层在二级枝上，内层在主枝上（大）；树顶再加两团
+// 枝条 lv：0 主枝、1 二级枝、2 小枝、3 短枝；团块 layer：0 内、1 中、2 外、3 顶
+function ginkgoCrown(t, rand){
+  const r2 = (a, b) => a + (b - a) * rand();
+  const s = t.side || 1, h = t.h;
+  const axisAt = (y) => new THREE.Vector3(t.x - Math.sin(t.tilt) * y, t.y + Math.cos(t.tilt) * y, t.z);
+  const br = [], blobs = [];
+  const dirOf = (az, el) => new THREE.Vector3(Math.cos(az) * Math.cos(el), Math.sin(el), Math.sin(az) * Math.cos(el));
+  const push = (p, d, len, r, lv) => { const b = { p, dir: d.clone().normalize(), len, r, lv }; br.push(b); return b; };
+  const tip = (b, u = 1) => b.p.clone().addScaledVector(b.dir, b.len * u);
+  // 从 d 偏开 ang 弧度（绕 d 的方位随机），再往上抬 up，避免朝下长
+  const fork = (d, ang, up) => {
+    const a = new THREE.Vector3().crossVectors(d, Math.abs(d.y) < 0.95 ? UP : new THREE.Vector3(1, 0, 0)).normalize();
+    const b = new THREE.Vector3().crossVectors(d, a);
+    const psi = rand() * 6.283;
+    const n = d.clone().multiplyScalar(Math.cos(ang)).addScaledVector(a, Math.sin(ang) * Math.cos(psi)).addScaledVector(b, Math.sin(ang) * Math.sin(psi));
+    n.y += up; if (n.y < -0.15) n.y = -0.15 - (n.y + 0.15) * 0.3;
+    return n.normalize();
+  };
+  const blob = (p, rad, layer) => {
+    blobs.push({ kind: 'ginkgo', p, s: new THREE.Vector3(rad, rad * r2(0.66, 0.76), rad * r2(0.85, 1.1)), v: r2(-1, 1), rot: rand() * 6.283, tilt: r2(-0.4, 0.4), layer });
+  };
+
+  const yb = Math.max(4.6, 0.38 * h), yTop = h - 2.2;
+  const nL = Math.round(clamp(8 + (h - 10) * 0.8, 8, 13));
+  const aIn = s > 0 ? Math.PI : 0;               // 朝巷子中间的方位角（x 轴负向是 π）
+  const ph = rand();
+  for (let j = 0; j < nL; j++){
+    const u = clamp((j + 0.5 + r2(-0.25, 0.25)) / nL, 0, 1);
+    const y0 = yb + u * (yTop - yb);
+    // 方位：黄金角螺旋，再往「朝里」压（|x|^1.5），约六成落在朝里的半边
+    const x = ((j * 0.618034 + ph) % 1) * 2 - 1;
+    const off = Math.sign(x) * Math.PI * Math.pow(Math.abs(x), 1.5);
+    const az = aIn + off;
+    const kIn = Math.cos(off), kZ = Math.abs(Math.sin(off));
+    // 横向伸展：朝里约 4.9 m（伸过巷子中线和对面的树冠交汇），朝楼约 1.8 m，顺巷子约 2.9 m（和前后的树叠上）；上面的主枝短
+    const A = kIn > 0 ? 4.9 : 1.8;
+    const reach = (1 / Math.hypot(kIn / A, kZ / 2.9)) * (1 - 0.5 * Math.pow(u, 1.6)) * r2(0.85, 1.05);
+    const wIn = (kIn + 1) / 2;
+    const el = degToRad(THREE.MathUtils.lerp(THREE.MathUtils.lerp(55, 70, u), THREE.MathUtils.lerp(26, 52, u), wIn) + r2(-6, 6));
+    const L = 0.78 * reach / Math.cos(el);
+    const p0 = axisAt(y0);
+    const l1 = push(p0, dirOf(az, el + degToRad(14)), L * 0.45, 1, 0);
+    const l2 = push(tip(l1), dirOf(az + r2(-0.15, 0.15), el - degToRad(10)), L * 0.55, 0.62, 0);
+    blob(tip(l2, 0.55), r2(0.8, 1.0) * (0.75 + 0.25 * (1 - u)), 0);
+    // 二级枝：两根侧枝（在两段主枝上）+ 一根顶枝（接着主枝往前、略抬）
+    const secs = [];
+    for (const [seg, v] of [[l1, r2(0.55, 0.85)], [l2, r2(0.35, 0.7)]]) secs.push(push(tip(seg, v), fork(seg.dir, r2(0.6, 0.95), 0.25), r2(1.2, 2.0) * (0.6 + 0.4 * (1 - u)), 0.42, 1));
+    secs.push(push(tip(l2), fork(l2.dir, r2(0.15, 0.35), 0.12), r2(1.3, 2.0) * (0.65 + 0.35 * (1 - u)), 0.42, 1));
+    for (const sc of secs){
+      blob(tip(sc, 0.6), r2(0.62, 0.82), 1);
+      for (const v of [r2(0.45, 0.65), r2(0.85, 1.0)]){
+        const tw = push(tip(sc, v), fork(sc.dir, r2(0.55, 0.95), 0.3), r2(0.6, 1.1), 0.8, 2);
+        blob(tip(tw).addScaledVector(tw.dir, 0.12), r2(0.5, 0.68), 2);
+        for (const w of [r2(0.3, 0.5), r2(0.6, 0.8), 1]) push(tip(tw, w), fork(tw.dir, r2(0.6, 1.1), 0.2), r2(0.25, 0.45), 0.5, 3);
+      }
+      // 再加一根不挂团块的小枝（藏在团块之间），冬天树冠更细密
+      const bare = push(tip(sc, r2(0.25, 0.4)), fork(sc.dir, r2(0.6, 1.0), 0.3), r2(0.5, 0.9), 0.7, 2);
+      for (const w of [0.6, 1]) push(tip(bare, w), fork(bare.dir, r2(0.6, 1.1), 0.2), r2(0.2, 0.4), 0.5, 3);
+    }
+  }
+  // 树顶：顶梢两团
+  for (let k = 0; k < 2; k++) blob(axisAt(h - 0.3 + k * 0.8).add(new THREE.Vector3(r2(-0.5, 0.5), 0, r2(-0.5, 0.5))), r2(0.7, 0.9), 3);
+  return { br, blobs };
+}
+
 // trees: [{ kind: 'ginkgo' | 'mag' | 'ever', side, x, y, z, h, tilt, crown? }]，side 是树在巷子哪一侧（-1/1），枝条多数伸向另一侧
 //   crown：常绿树树冠的缩放（团块离树干的距离、团块半径、树冠离树顶的高度一起乘），缺省 1（冠幅约 3.5 m）
-// opts（都可选，不传时和原来完全一样，随机数的消耗也不变）：
+// opts（都可选）：
 //   clampX：数字 c 表示树冠限制在 |x| ≤ c 以内，或 [xmin, xmax]。团块（连同叶片）外沿超出时把团块沿 x 往里收，
-//     离边界 clampSoft 米（缺省 0.5）以内开始软收（单调、不会叠成一个平面），枝条和小枝的末端也按同样的规则收回；只改位置，不调用随机数
+//     离边界 clampSoft 米（缺省 0.5）以内开始软收（单调、不会叠成一个平面），枝条的两端也按同样的规则收回；只改位置，不调用随机数
 //   fit(p, r, t)：每个团块再调一次，p 是团块中心（THREE.Vector3，可以直接改），r 是团块含叶片的外沿半径，t 是所属的树。
 //     比如只在某段高度、某段 z 里避开阳台：(p, r) => { if (p.y > 9 && p.z > 60) p.x = Math.min(p.x, 6.3 - r); }
+//     银杏的枝条两端也会各调一次（r = 0.08），枝条跟着团块一起收，不会从团块里戳出去
 //   everRefH：给了以后，没写 crown 的常绿树按 h / everRefH 缩放树冠（矮的树冠小）
+// 全局随机数 R 的消耗和改版前一样（银杏的枝条和团块改用每棵树自己的随机数），场景里后面布局的随机位置不变
 export function plantTrees(app, trees, { clampX = null, clampSoft = 0.5, fit = null, everRefH = 0 } = {}){
   const { world } = app;
   const { M, Q, P, S, E } = tmp;
   const trunkGeo = new THREE.CylinderGeometry(0.13, 0.26, 1, 8); trunkGeo.translate(0, 0.5, 0);
   const bandGeo = new THREE.CylinderGeometry(0.255, 0.275, 1, 8); bandGeo.translate(0, 0.5, 0);
-  const limbGeo = new THREE.CylinderGeometry(0.045, 0.12, 1, 6); limbGeo.translate(0, 0.5, 0);
-  const twigGeo = new THREE.CylinderGeometry(0.018, 0.05, 1, 4); twigGeo.translate(0, 0.5, 0);
+  // 枝条不封口（根部插在母枝里，梢头很细，封口看不见），省一半三角形
+  const limbGeo = new THREE.CylinderGeometry(0.045, 0.12, 1, 6, 1, true); limbGeo.translate(0, 0.5, 0);
+  const twigGeo = new THREE.CylinderGeometry(0.018, 0.05, 1, 4, 1, true); twigGeo.translate(0, 0.5, 0);
 
   const trunkI = new THREE.InstancedMesh(trunkGeo, toon('#5a4436'), trees.length);
   const bandI = new THREE.InstancedMesh(bandGeo, toon('#f3f0e8'), Math.max(1, trees.filter(t => t.kind === 'ginkgo').length));
   const limbs = [], twigs = [], blobs = [];
-  let bi = 0;
-  const axisAt = (t, y) => new THREE.Vector3(t.x - Math.sin(t.tilt) * y, t.y + Math.cos(t.tilt) * y, t.z);
+  let bi = 0, nGinkgoTrees = 0;
   trees.forEach((t, i) => {
     const b0 = blobs.length;
     const r = t.kind === 'ginkgo' ? 1 : t.kind === 'ever' ? 0.8 : 0.55;
@@ -103,37 +192,11 @@ export function plantTrees(app, trees, { clampX = null, clampSoft = 0.5, fit = n
     M.compose(P.set(t.x, t.y, t.z), Q, S.set(r, t.h, r)); trunkI.setMatrixAt(i, M);
     if (t.kind === 'ginkgo'){ M.compose(P.set(t.x, t.y, t.z), Q, S.set(1, 1.5, 1)); bandI.setMatrixAt(bi++, M); }
     if (t.kind === 'ginkgo'){
-      const nL = 7;
-      for (let j = 0; j < nL; j++){
-        const inward = j % 5 !== 2 && j % 5 !== 4;          // 约 6 成枝条伸向巷子中间
-        const phi = rr(-1.1, 1.1);
-        const hx = inward ? -t.side * Math.cos(phi) : t.side * Math.cos(phi) * 0.8;
-        const up = inward ? rr(0.6, 1.15) : rr(1.0, 1.7);
-        const dir = new THREE.Vector3(hx, up, Math.sin(phi)).normalize();
-        const y0 = 5.2 + (j / (nL - 1)) * (t.h - 7.0) + rr(-0.4, 0.4);
-        const L = inward ? rr(4.2, 6.0) : rr(2.6, 3.8);
-        const p0 = axisAt(t, y0);
-        limbs.push({ p: p0, q: new THREE.Quaternion().setFromUnitVectors(UP, dir), dir, len: L, r: inward ? 1 : 0.8 });
-        for (const tt of [0.42, 0.6, 0.76, 0.9, 1.02]){
-          const c = p0.clone().addScaledVector(dir, L * tt).add(new THREE.Vector3(rr(-0.45, 0.45), rr(-0.25, 0.35), rr(-0.45, 0.45)));
-          const rad = rr(0.5, 0.82) * (tt > 1 ? 1.1 : 1);
-          blobs.push({ kind: 'ginkgo', p: c, s: new THREE.Vector3(rad, rad * 0.66, rad * rr(0.8, 1.1)), v: rr(-1, 1), rot: R() * 6, tilt: rr(-0.4, 0.4) });
-        }
-        for (let k = 0; k < 2; k++){
-          const tp = p0.clone().addScaledVector(dir, L * rr(0.55, 0.9));
-          const td = dir.clone().add(new THREE.Vector3(rr(-0.6, 0.6), rr(0.2, 0.8), rr(-0.6, 0.6))).normalize();
-          const tl = rr(1.2, 2.0);
-          twigs.push({ p: tp, q: new THREE.Quaternion().setFromUnitVectors(UP, td), dir: td, len: tl });
-          const tip = tp.clone().addScaledVector(td, tl);
-          const rad = rr(0.42, 0.62);
-          blobs.push({ kind: 'ginkgo', p: tip, s: new THREE.Vector3(rad, rad * 0.7, rad), v: rr(-1, 1), rot: R() * 6, tilt: rr(-0.4, 0.4) });
-        }
-      }
-      for (let k = 0; k < 2; k++){
-        const c = axisAt(t, t.h - 0.4 + k * 0.9).add(new THREE.Vector3(rr(-0.5, 0.5), 0, rr(-0.5, 0.5)));
-        const rad = rr(0.6, 0.85);
-        blobs.push({ kind: 'ginkgo', p: c, s: new THREE.Vector3(rad, rad * 0.8, rad), v: rr(-1, 1), rot: R() * 6 });
-      }
+      nGinkgoTrees++;
+      for (let k = 0; k < 458; k++) R();                  // 改版前每棵银杏在这里用掉 458 个全局随机数
+      const crown = ginkgoCrown(t, mulberry32(20261128 + i * 977));
+      for (const b of crown.br){ b.ti = i; (b.lv <= 1 ? limbs : twigs).push(b); }
+      blobs.push(...crown.blobs);
     } else if (t.kind === 'ever'){
       const k = t.crown ?? (everRefH > 0 ? t.h / everRefH : 1);
       for (let j = 0; j < 11; j++){
@@ -144,7 +207,7 @@ export function plantTrees(app, trees, { clampX = null, clampSoft = 0.5, fit = n
     } else {
       for (let j = 0; j < 5; j++){
         const a = j * 1.2566 + R() * 0.4, dir = new THREE.Vector3(Math.cos(a), 1.0, Math.sin(a)).normalize();
-        limbs.push({ p: new THREE.Vector3(t.x, t.y + 1.5, t.z), q: new THREE.Quaternion().setFromUnitVectors(UP, dir), dir, len: 1.6, r: 0.5 });
+        limbs.push({ p: new THREE.Vector3(t.x, t.y + 1.5, t.z), dir, len: 1.6, r: 0.5, lv: 0 });
       }
       for (let j = 0; j < 8; j++){
         const a = j * 2.39996, d = j === 0 ? 0 : rr(0.6, 1.1);
@@ -154,62 +217,15 @@ export function plantTrees(app, trees, { clampX = null, clampSoft = 0.5, fit = n
     }
     for (let k = b0; k < blobs.length; k++) blobs[k].ti = i;
   });
+  // 改版前银杏叶片用的是全局 R（每棵 51 簇 × 168 次），这里照样消耗掉，后面布局（车、落叶）的随机位置保持不变
+  for (let k = 0; k < nGinkgoTrees * 51 * 168; k++) R();
+  const rnd = mulberry32(20261129);
+  const lr = (a, b) => a + (b - a) * rnd();
+  const lgauss = () => { let u = 0, v = 0; while (!u) u = rnd(); while (!v) v = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
 
-  // 外侧限制：软收。点 x（含外沿半径 r）离边界不到 SOFT 时开始往里收，最远收到正好贴着边界
-  const [cx0, cx1] = clampX == null ? [-Infinity, Infinity] : Array.isArray(clampX) ? clampX : [-clampX, clampX];
-  const SOFT = Math.max(0.01, clampSoft);
-  const softHi = (e) => e <= cx1 - SOFT ? e : cx1 - SOFT * Math.exp(-(e - (cx1 - SOFT)) / SOFT);
-  const softLo = (e) => e >= cx0 + SOFT ? e : cx0 + SOFT * Math.exp((e - (cx0 + SOFT)) / SOFT);
-  const fitX = (x, r) => { let y = softHi(x + r) - r; y = softLo(y - r) + r; return y; };
-  if (clampX != null){
-    // 枝条、小枝：起点在树干或枝条上，末端收回来，长度和方向跟着变
-    for (const b of [...limbs, ...twigs]){
-      const r0 = b.p.x, r1 = fitX(r0, 0.08);
-      const end = b.p.clone().addScaledVector(b.dir, b.len);
-      const e1 = fitX(end.x, 0.08);
-      if (r1 === r0 && e1 === end.x) continue;
-      b.p.x = r1; end.x = e1;
-      const d = end.sub(b.p); b.len = d.length(); b.dir = d.divideScalar(b.len);
-      b.q = new THREE.Quaternion().setFromUnitVectors(UP, b.dir);
-    }
-  }
-  const branchMat = toon('#4e3b2f'); snowPatch(branchMat);
-  const limbI = new THREE.InstancedMesh(limbGeo, branchMat, limbs.length);
-  limbs.forEach((b, i) => { M.compose(b.p, b.q, S.set(b.r, b.len, b.r)); limbI.setMatrixAt(i, M); });
-  const twigI = new THREE.InstancedMesh(twigGeo, branchMat, Math.max(1, twigs.length));
-  twigs.forEach((b, i) => { M.compose(b.p, b.q, S.set(1, b.len, 1)); twigI.setMatrixAt(i, M); });
-  for (const m of [trunkI, bandI, limbI, twigI]){ m.castShadow = true; m.receiveShadow = true; world.add(m); }
-
-  // 枝条上沿的积雪条：冬天按 cur.snow 从枝条里长出来，接近竖直的枝条不积雪
-  const snowMat = toon(SNOW, { emissive: 0x8090a8, emissiveIntensity: 0.12 });
-  const snowSets = [];
-  for (const [list, geo, rs] of [[limbs, snowRidgeGeo(0.045, 0.12), (b) => b.r], [twigs, snowRidgeGeo(0.018, 0.05, 6), () => 1]]){
-    const frames = [];
-    for (const b of list){
-      const zA = UP.clone().addScaledVector(b.dir, -b.dir.y);
-      if (zA.length() < 0.3) continue;                    // 和竖直夹角小于约 17°，雪挂不住
-      zA.normalize();
-      const xA = new THREE.Vector3().crossVectors(b.dir, zA);
-      frames.push({ p: b.p, x: xA, y: b.dir, z: zA, len: b.len, r: rs(b) });
-    }
-    if (!frames.length) continue;
-    const m = new THREE.InstancedMesh(geo, snowMat, frames.length);
-    m.castShadow = false; m.receiveShadow = true; m.visible = false; world.add(m);
-    snowSets.push({ mesh: m, frames });
-  }
-  let lastSnow = -1;
-
-  // 玉兰、常绿树：普通团块
-  const blobMat = toon(0xffffff, { emissive: 0xffffff, emissiveIntensity: 0.3 });
-  blobMat.onBeforeCompile = emissiveByInstanceColor;
-  const others = blobs.filter(b => b.kind !== 'ginkgo');
-  const otherI = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), blobMat, Math.max(1, others.length));
-  otherI.instanceMatrix.setUsage(THREE.DynamicDrawUsage); otherI.castShadow = true; otherI.receiveShadow = true;
-  otherI.setColorAt(0, C('#ffffff')); world.add(otherI);
-
-  // 银杏：开天窗。每棵去掉约 25% 的团块，优先去靠近树干、树冠下缘、朝巷子外侧的；树冠上部和朝巷子中线的一侧保持密
-  // 同时给每簇记下「朝外」方向（叶片多长在这一侧）和色相
-  const CUT = 0.25;
+  // 银杏：开天窗。每棵去掉约 18% 的团块，优先去靠近树干、树冠下缘、朝巷子外侧的内层团块，地上留得住光斑；
+  // 外层和朝巷子中线的一侧保持密。同时给每簇记下「朝外」方向（叶片多长在这一侧）和色相
+  const CUT = 0.18;
   trees.forEach((t, i) => {
     if (t.kind !== 'ginkgo') return;
     const own = blobs.filter(b => b.ti === i);
@@ -217,9 +233,9 @@ export function plantTrees(app, trees, { clampX = null, clampSoft = 0.5, fit = n
       const y = b.p.y - t.y;
       const dx = b.p.x - (t.x - Math.sin(t.tilt) * y), dz = b.p.z - t.z, hd = Math.hypot(dx, dz);
       const near = 1 - clamp(hd / 3, 0, 1);
-      const low = 1 - clamp((y / t.h - 0.5) / 0.45, 0, 1);
-      const out = hd > 0.3 ? (1 + dx * t.side / hd) / 2 : 0.5;     // 1 是朝巷子外侧，0 是朝中线
-      b.cutScore = 0.8 * near + 1.2 * low + 0.6 * out + 0.5 * rnd();
+      const low = 1 - clamp((y / t.h - 0.45) / 0.45, 0, 1);
+      const out = hd > 0.3 ? (1 + dx * (t.side || 1) / hd) / 2 : 0.5;     // 1 是朝巷子外侧，0 是朝中线
+      b.cutScore = 0.8 * near + 1.0 * low + 0.5 * out + (b.layer === 0 ? 0.4 : 0) + 0.6 * rnd();
       const k = Math.min(hd, 1) / Math.max(hd, 1e-3);
       b.o = new THREE.Vector3(dx * k, 0.7, dz * k).normalize();
       // 色相偏移是在线性色彩空间里算的：加上基色的 +0.006，屏幕上约从 45° 的金黄到 55° 的柠檬黄，+0.09 约 65° 的黄绿
@@ -229,70 +245,162 @@ export function plantTrees(app, trees, { clampX = null, clampSoft = 0.5, fit = n
     for (let k = 0; k < Math.round(own.length * CUT); k++) own[k].cut = true;
   });
 
-  // 外侧限制：开天窗按原来的位置算完以后再收团块（哪些团块被去掉不变，只是挪位置）
+  // 外侧限制：软收。点 x（含外沿半径 r）离边界不到 SOFT 时开始往里收，最远收到正好贴着边界
+  const [cx0, cx1] = clampX == null ? [-Infinity, Infinity] : Array.isArray(clampX) ? clampX : [-clampX, clampX];
+  const SOFT = Math.max(0.01, clampSoft);
+  const softHi = (e) => e <= cx1 - SOFT ? e : cx1 - SOFT * Math.exp(-(e - (cx1 - SOFT)) / SOFT);
+  const softLo = (e) => e >= cx0 + SOFT ? e : cx0 + SOFT * Math.exp((e - (cx0 + SOFT)) / SOFT);
+  const fitX = (x, r) => { let y = softHi(x + r) - r; y = softLo(y - r) + r; return y; };
+  const fitP = (p, r, t) => { if (clampX != null) p.x = fitX(p.x, r); if (fit) fit(p, r, t); };
   if (clampX != null || fit){
+    // 枝条：两端各收一次，长度和方向跟着变（玉兰的枝条只按 clampX 收，和原来一样）
+    for (const b of [...limbs, ...twigs]){
+      const end = b.p.clone().addScaledVector(b.dir, b.len);
+      if (b.ti != null){ fitP(b.p, 0.08, trees[b.ti]); fitP(end, 0.08, trees[b.ti]); }
+      else if (clampX != null){ b.p.x = fitX(b.p.x, 0.08); end.x = fitX(end.x, 0.08); }
+      else continue;
+      const d = end.sub(b.p); b.len = Math.max(d.length(), 1e-3); b.dir = d.divideScalar(b.len);
+    }
+    // 团块：开天窗按原来的位置算完以后再收（哪些团块被去掉不变，只是挪位置）
     for (const b of blobs){
-      // 外沿半径：银杏云团起伏约 +12%、夏天放大到 1.06 倍，外面还贴一层叶片（约 0.27 m）；玉兰、常绿树是普通二十面体
-      const r = b.kind === 'ginkgo' ? Math.max(b.s.x, b.s.z) * 1.2 + 0.27 : Math.max(b.s.x, b.s.z) * 1.06;
-      if (clampX != null) b.p.x = fitX(b.p.x, r);
-      if (fit) fit(b.p, r, trees[b.ti]);
+      // 外沿半径：银杏云团起伏约 +12%、夏天放大到 1.06 倍，叶片模式下叶子伸出团块约 0.25 m；玉兰、常绿树是普通团块
+      const r = b.kind === 'ginkgo' ? Math.max(b.s.x, b.s.z) * 1.2 + 0.25 : Math.max(b.s.x, b.s.z) * 1.12;
+      fitP(b.p, r, trees[b.ti]);
     }
   }
+  for (const b of [...limbs, ...twigs]) b.q = new THREE.Quaternion().setFromUnitVectors(UP, b.dir);
 
-  // 银杏：云团 + 叶片两层
+  const branchMat = toon('#4e3b2f'); snowPatch(branchMat);
+  const limbI = new THREE.InstancedMesh(limbGeo, branchMat, Math.max(1, limbs.length));
+  limbs.forEach((b, i) => { M.compose(b.p, b.q, S.set(b.r, b.len, b.r)); limbI.setMatrixAt(i, M); });
+  const twigI = new THREE.InstancedMesh(twigGeo, branchMat, Math.max(1, twigs.length));
+  twigs.forEach((b, i) => { M.compose(b.p, b.q, S.set(b.r, b.len, b.r)); twigI.setMatrixAt(i, M); });
+  for (const m of [trunkI, bandI, limbI, twigI]){ m.castShadow = true; m.receiveShadow = true; world.add(m); }
+
+  // 枝条上沿的积雪条：冬天按 cur.snow 从枝条里长出来，接近竖直的枝条和短枝不积雪
+  const snowMat = toon(SNOW, { emissive: 0x8090a8, emissiveIntensity: 0.12 });
+  const snowSets = [];
+  for (const [list, geo] of [[limbs, snowRidgeGeo(0.045, 0.12, 6)], [twigs.filter(b => b.lv < 3), snowRidgeGeo(0.018, 0.05, 4)]]){
+    const frames = [];
+    for (const b of list){
+      const zA = UP.clone().addScaledVector(b.dir, -b.dir.y);
+      if (zA.length() < 0.3) continue;                    // 和竖直夹角小于约 17°，雪挂不住
+      zA.normalize();
+      const xA = new THREE.Vector3().crossVectors(b.dir, zA);
+      frames.push({ p: b.p, x: xA, y: b.dir, z: zA, len: b.len, r: b.r });
+    }
+    if (!frames.length) continue;
+    const m = new THREE.InstancedMesh(geo, snowMat, frames.length);
+    m.castShadow = false; m.receiveShadow = true; m.visible = false; world.add(m);
+    snowSets.push({ mesh: m, frames });
+  }
+  let lastSnow = -1;
+
+  /* ---------- 树冠 ---------- */
+  const kept = blobs.filter(b => !b.cut);
+  const others = kept.filter(b => b.kind !== 'ginkgo');
+  // 银杏团块里约三成不投影（优先内层和偏低的），排在后面：阴影代理和云团共用实例矩阵，只画前 nCast 个
+  const gBlobs = kept.filter(b => b.kind === 'ginkgo');
+  for (const b of gBlobs) b.castScore = (b.layer === 0 ? 0.6 : 0) + 0.5 * (b.cutScore ?? 0) + rnd();
+  gBlobs.sort((a, b) => a.castScore - b.castScore);
+  const nCast = Math.round(gBlobs.length * 0.7);
   const ZV = new THREE.Vector3(0, 0, 1);
-  const LEAVES = 14;
-  const lumpCards = [], leafCards = [];
-  let nGinkgo = 0;
-  blobs.forEach((b, bi) => {
-    if (b.kind !== 'ginkgo') return;
-    nGinkgo++;
-    if (b.cut) return;
-    lumpCards.push({ bi, off: new THREE.Vector3(), q: new THREE.Quaternion().setFromEuler(new THREE.Euler(b.tilt || 0, b.rot, (b.tilt || 0) * 0.7)), sz: 1, v: b.v, rel: true });
-    for (let k = 0; k < LEAVES; k++){
-      // 叶片偏向朝外、朝上的一侧（贴树干那一面看不见，不浪费叶片）
-      const d = new THREE.Vector3(lgauss(), lgauss(), lgauss()).normalize().addScaledVector(b.o, 0.85).normalize();
-      const q = new THREE.Quaternion().setFromUnitVectors(ZV, d).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(lr(-0.5, 0.5), lr(-0.5, 0.5), rnd() * 6.28)));
-      leafCards.push({ bi, off: d.multiplyScalar(lr(0.8, 1.05)), q, sz: lr(0.3, 0.44), v: lr(-1, 1) });
+  let style = 'lump';
+  // 按形状分组，切换时只改 visible。g 是银杏（冬天整批藏），o 是常绿树、玉兰（常绿，玉兰冬天缩到 0）
+  const meshes = { lump: [], leaf: [], oLump: [], oLeaf: [] };
+
+  // 玉兰、常绿树：团团是带起伏的云团，叶片是椭圆叶（颜色在 CPU 上算，数量少）
+  const blobMat = toon(0xffffff, { emissive: 0xffffff, emissiveIntensity: 0.3 }); canopyPatch(blobMat, 'lump');
+  const otherI = new THREE.InstancedMesh(lumpyGeo(0.45, 2), blobMat, Math.max(1, others.length));
+  otherI.instanceMatrix.setUsage(THREE.DynamicDrawUsage); otherI.castShadow = true; otherI.receiveShadow = true;
+  otherI.setColorAt(0, C('#ffffff')); world.add(otherI);
+  if (!others.length) otherI.count = 0;
+  meshes.oLump.push(otherI);
+  const oLeafCards = [];
+  others.forEach((b, i) => {
+    const n = Math.round(46 * Math.pow(Math.max(b.s.x, b.s.z) / 1.3, 2));
+    for (let k = 0; k < n; k++){
+      const d = new THREE.Vector3(lgauss(), lgauss(), lgauss()).normalize();
+      const nrm = d.clone().add(new THREE.Vector3(lgauss() * 0.5, lgauss() * 0.5 + 0.3, lgauss() * 0.5)).normalize();
+      const q = new THREE.Quaternion().setFromUnitVectors(ZV, nrm).multiply(new THREE.Quaternion().setFromAxisAngle(ZV, rnd() * 6.283));
+      oLeafCards.push({ i, off: d.multiplyScalar(rnd() < 0.75 ? lr(0.78, 1.05) : lr(0.35, 0.78)), q, sz: lr(0.42, 0.6) * (b.kind === 'ever' ? 0.8 : 1), v: lr(-1, 1) });
     }
   });
-  // 原来叶片用的是全局 R（每簇 14 片 × 12 次），这里照样消耗掉，后面布局（车、落叶）的随机位置保持不变
-  for (let k = 0; k < nGinkgo * 168; k++) R();
+  const oLeafMat = toon(0xffffff, { side: THREE.DoubleSide, emissive: 0xffffff, emissiveIntensity: 0.3 }); canopyPatch(oLeafMat, 'leafCpu');
+  const oLeafI = new THREE.InstancedMesh(petalGeo(), oLeafMat, Math.max(1, oLeafCards.length));
+  oLeafI.castShadow = false; oLeafI.receiveShadow = true; oLeafI.frustumCulled = false; oLeafI.setColorAt(0, C('#ffffff'));
+  if (!oLeafCards.length) oLeafI.count = 0;
+  world.add(oLeafI); meshes.oLeaf.push(oLeafI);
+  // 叶片模式下常绿树、玉兰的影子：和团块同样的实例矩阵，只进阴影 pass
+  const oProxy = new THREE.InstancedMesh(otherI.geometry, shadowOnlyMat(), Math.max(1, others.length));
+  oProxy.instanceMatrix = otherI.instanceMatrix; oProxy.count = otherI.count; oProxy.castShadow = true; oProxy.receiveShadow = false; oProxy.frustumCulled = false;
+  world.add(oProxy); meshes.oLeaf.push(oProxy);
 
-  // 树冠三角形预算：二十面体 detail 2（180 面）× 约 1380 团，含阴影 pass 约 50 万；叶片约 11 面 × 1.9 万片、不投影，约 21 万
+  // 银杏：团团（云团 + 阴影代理）和叶片（细叶 + 同一个阴影代理）
   const lumpMat = toon(0xffffff, { emissive: 0xffffff, emissiveIntensity: 0.3 }); canopyPatch(lumpMat, 'lump');
   const leafMat = toon(0xffffff, { side: THREE.DoubleSide, emissive: 0xffffff, emissiveIntensity: 0.3 }); canopyPatch(leafMat, 'leaf');
-  const lodSets = [];
-  const canopyMeshes = {};
-  if (lumpCards.length){
-    const lumpI = new THREE.InstancedMesh(lumpyGeo(0.5, 2), lumpMat, lumpCards.length);
-    const leafI = new THREE.InstancedMesh(ginkgoLowGeo(), leafMat, leafCards.length);
-    for (const [m, cs] of [[lumpI, lumpCards], [leafI, leafCards]]){
-      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.castShadow = false; m.receiveShadow = true; m.frustumCulled = false;
-      m.setColorAt(0, C('#ffffff')); world.add(m); lodSets.push({ mesh: m, cards: cs });
-    }
-    // 阴影代理：和云团共用实例矩阵，只用 80 面的二十面体进阴影 pass；主 pass 里不写颜色也不写深度
-    // （云团本身 180 面，再画一遍阴影太贵）
-    let proxyGeo = new THREE.IcosahedronGeometry(1, 1); proxyGeo.deleteAttribute('normal'); proxyGeo.deleteAttribute('uv');
+  let lumpI = null, leafI = null, proxy = null;
+  if (gBlobs.length){
+    lumpI = new THREE.InstancedMesh(lumpyGeo(0.5, 2), lumpMat, gBlobs.length);
+    lumpI.instanceMatrix.setUsage(THREE.DynamicDrawUsage); lumpI.castShadow = false; lumpI.receiveShadow = true; lumpI.frustumCulled = false;
+    lumpI.setColorAt(0, C('#ffffff')); world.add(lumpI); meshes.lump.push(lumpI);
+    gBlobs.forEach(b => { b.q = new THREE.Quaternion().setFromEuler(new THREE.Euler(b.tilt || 0, b.rot, (b.tilt || 0) * 0.7)); });
+    // 阴影代理：和云团共用实例矩阵，只用 80 面的二十面体进阴影 pass；主 pass 里顶点全扔到裁剪空间外，不光栅化
+    //   树冠变满以后，影子照原样会把地面整片盖黑：代理半径只取云团的 0.7，而且只有前七成团块投影，地上留得住光斑
+    let proxyGeo = new THREE.IcosahedronGeometry(0.7, 1); proxyGeo.deleteAttribute('normal'); proxyGeo.deleteAttribute('uv');
     proxyGeo = mergeVertices(proxyGeo); proxyGeo.computeVertexNormals();
-    const proxy = new THREE.InstancedMesh(proxyGeo, new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }), lumpCards.length);
-    proxy.instanceMatrix = lumpI.instanceMatrix;
+    proxy = new THREE.InstancedMesh(proxyGeo, shadowOnlyMat(), gBlobs.length);
+    proxy.instanceMatrix = lumpI.instanceMatrix; proxy.count = nCast;
     proxy.castShadow = true; proxy.receiveShadow = false; proxy.frustumCulled = false;
     world.add(proxy);
-    canopyMeshes.lump = lumpI; canopyMeshes.leaf = leafI; canopyMeshes.proxy = proxy;
+
+    // 细叶：每团按表面积分配（半径 0.65 的团约 34 片），四分之三贴在团块外壳上，其余在里面；
+    // 实例矩阵按满冠一次算好，季节缩放（uLeafS）和颜色（uLeafHSL、uGold）都在着色器里
+    const cards = [];
+    gBlobs.forEach((b) => {
+      const rad = Math.max(b.s.x, b.s.z);
+      const n = Math.max(12, Math.round(34 * Math.pow(rad / 0.65, 2)));
+      for (let k = 0; k < n; k++){
+        const d = new THREE.Vector3(lgauss(), lgauss(), lgauss()).normalize().addScaledVector(b.o, 0.35).normalize();
+        const nrm = d.clone().add(new THREE.Vector3(lgauss() * 0.55, lgauss() * 0.55 + 0.25, lgauss() * 0.55)).normalize();
+        const q = new THREE.Quaternion().setFromUnitVectors(ZV, nrm).multiply(new THREE.Quaternion().setFromAxisAngle(ZV, rnd() * 6.283));
+        const t = rnd() < 0.75 ? lr(0.8, 1.08) : lr(0.3, 0.8);
+        cards.push({ b, off: d.multiplyScalar(t), q, sz: lr(0.42, 0.6), v: lr(-1, 1) });
+      }
+    });
+    leafI = new THREE.InstancedMesh(ginkgoTinyGeo(), leafMat, cards.length);
+    leafI.castShadow = false; leafI.receiveShadow = true; leafI.frustumCulled = false;
+    const aOff = new Float32Array(cards.length * 3), Qi = new THREE.Quaternion(), V = new THREE.Vector3();
+    cards.forEach((c, i) => {
+      const b = c.b;
+      P.copy(c.off).multiply(b.s).add(b.p);
+      M.compose(P, c.q, S.setScalar(c.sz)); leafI.setMatrixAt(i, M);
+      // 团块中心在叶片局部坐标里的位置：q⁻¹ (中心 − 叶片位置) / 大小
+      V.copy(b.p).sub(P).applyQuaternion(Qi.copy(c.q).invert()).divideScalar(c.sz);
+      aOff.set([V.x, V.y, V.z], i * 3);
+      // 颜色偏移：x 秋天的色相（这一簇的金黄到柠檬黄 + 每片一点），y 春夏的色相（很轻），z 亮度
+      leafI.setColorAt(i, tmp.C.setRGB(b.hue + c.v * 0.004, b.v * 0.012 + c.v * 0.004, b.v * 0.03 + c.v * 0.07));
+    });
+    leafI.geometry.setAttribute('aOff', new THREE.InstancedBufferAttribute(aOff, 3));
+    world.add(leafI); meshes.leaf.push(leafI);
   }
-  // 叶片的包围盒（满冠时），全景离得远时整批叶片不画
-  const leafBox = new THREE.Box3();
-  for (const c of leafCards) leafBox.expandByPoint(blobs[c.bi].p);
-  leafBox.expandByScalar(2.5);
+  // 冬天树冠缩到 0：整批不画（主 pass 和阴影 pass 都省掉）
   let canopyOn = true;
+  const showCanopy = () => {
+    for (const m of meshes.lump) m.visible = canopyOn && style === 'lump';
+    for (const m of meshes.leaf) m.visible = canopyOn && style === 'leaf';
+    if (proxy) proxy.visible = canopyOn;
+    for (const m of meshes.oLump) m.visible = style === 'lump';
+    for (const m of meshes.oLeaf) m.visible = style === 'leaf';
+  };
+  onLeafStyle((s) => { style = s; showCanopy(); });
 
   const base = new THREE.Color(), hsl = { h: 0, s: 0, l: 0 };
   app.onApply((cur, dirty) => {
     // 有叶子时枝条藏在树冠里，不必投影；冬天光秃秃的枝条才投影
     limbI.castShadow = twigI.castShadow = cur.cScale < 0.3;
     const glow = clamp(0.42 - cur.night * 0.5 + (cur.dir.y < 0.6 ? 0.12 : 0), 0.04, 0.55);
-    blobMat.emissiveIntensity = glow;
+    blobMat.emissiveIntensity = glow; oLeafMat.emissiveIntensity = glow;
     // 银杏树冠的底光压低一点，把亮部留给逆光透光
     const glowC = clamp(0.34 - cur.night * 0.4 + (cur.dir.y < 0.6 ? 0.06 : 0), 0.04, 0.4);
     lumpMat.emissiveIntensity = glowC; leafMat.emissiveIntensity = glowC;
@@ -302,6 +410,7 @@ export function plantTrees(app, trees, { clampX = null, clampSoft = 0.5, fit = n
     SNOW_U.uSnow.value = cur.snow;
     if (!dirty) return;
     const col = tmp.C;
+    // 玉兰、常绿树：团块矩阵两种形状都要（叶片模式下它是阴影代理）；叶片只在叶片模式下更新
     others.forEach((b, i) => {
       const sc = b.kind === 'mag' ? cur.mScale : 1;
       S.copy(b.s).multiplyScalar(Math.max(sc, 0.0001));
@@ -310,8 +419,18 @@ export function plantTrees(app, trees, { clampX = null, clampSoft = 0.5, fit = n
       if (b.kind === 'ever') col.copy(EVER).lerp(SNOW, cur.snow * 0.35).offsetHSL(b.v * 0.02, 0, b.v * 0.04);
       else col.copy(cur.mag).offsetHSL(b.v * 0.01, 0, b.v * 0.06);
       otherI.setColorAt(i, col);
+      b.col = b.col || new THREE.Color(); b.col.copy(col); b.sc = sc;
     });
     otherI.instanceMatrix.needsUpdate = true; otherI.instanceColor.needsUpdate = true;
+    if (style === 'leaf' && oLeafCards.length){
+      oLeafCards.forEach((c, i) => {
+        const b = others[c.i];
+        P.copy(c.off).multiply(b.s).multiplyScalar(Math.max(b.sc, 0.0001)).add(b.p);
+        M.compose(P, c.q, S.setScalar(c.sz * Math.max(b.sc, 0.0001))); oLeafI.setMatrixAt(i, M);
+        oLeafI.setColorAt(i, col.copy(b.col).offsetHSL(c.v * 0.01, 0, c.v * 0.05));
+      });
+      oLeafI.instanceMatrix.needsUpdate = true; oLeafI.instanceColor.needsUpdate = true;
+    }
 
     // 积雪条
     if (Math.abs(cur.snow - lastSnow) > 1e-4){
@@ -332,38 +451,39 @@ export function plantTrees(app, trees, { clampX = null, clampSoft = 0.5, fit = n
     cur.canopy.getHSL(hsl);
     const gold = 1 - smoothstep(hsl.h, 0.15, 0.22);
     base.copy(cur.canopy).offsetHSL(0.006 * gold, 0.03 * gold, 0.02 * gold);
+    base.getHSL(hsl);
+    CAN_U.uLeafHSL.value.set(hsl.h, hsl.s, hsl.l); CAN_U.uGold.value = gold;
     const sc = Math.max(cur.cScale, 0.0001);
-    // 冬天树冠缩到 0：整批不画（主 pass 和阴影 pass 都省掉）
-    canopyOn = cur.cScale > 0.002;
-    if (canopyMeshes.lump){ canopyMeshes.lump.visible = canopyMeshes.proxy.visible = canopyOn; }
-    if (!canopyOn) return;
-    for (const set of lodSets){
-      set.cards.forEach((c, i) => {
-        const b = blobs[c.bi];
-        P.copy(c.off).multiply(b.s).multiplyScalar(sc).add(b.p);
-        if (c.rel) S.copy(b.s).multiplyScalar(c.sz * sc); else S.setScalar(c.sz * sc);
-        M.compose(P, c.q, S); set.mesh.setMatrixAt(i, M);
-        const hue = gold * b.hue + (1 - gold) * b.v * 0.012;
-        if (c.rel) col.copy(base).offsetHSL(hue, 0, b.v * 0.04);
-        else col.copy(base).offsetHSL(hue + c.v * 0.004, 0, c.v * 0.07);
-        set.mesh.setColorAt(i, col);
-      });
-      set.mesh.instanceMatrix.needsUpdate = true; set.mesh.instanceColor.needsUpdate = true;
-    }
+    CAN_U.uLeafS.value = sc;
+    const on = cur.cScale > 0.002;
+    if (on !== canopyOn){ canopyOn = on; showCanopy(); }
+    if (!canopyOn || !lumpI) return;
+    // 云团：两种形状都要更新（叶片模式下它的矩阵给阴影代理用）
+    gBlobs.forEach((b, i) => {
+      M.compose(b.p, b.q, S.copy(b.s).multiplyScalar(sc)); lumpI.setMatrixAt(i, M);
+      const hue = gold * b.hue + (1 - gold) * b.v * 0.012;
+      lumpI.setColorAt(i, col.copy(base).offsetHSL(hue, 0, b.v * 0.04));
+    });
+    lumpI.instanceMatrix.needsUpdate = true; lumpI.instanceColor.needsUpdate = true;
   });
   const sunV = new THREE.Vector3();
   app.onFrame((camera) => {
-    CAN_U.uCamPos.value.copy(camera.position);
-    CAN_U.uZoom.value = clamp(Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) / Math.tan(THREE.MathUtils.degToRad(17)), 0.35, 1.6);
-    // 叶片只在镜头够近时才长出来；全景离所有叶片都远，整批跳过（省掉约 25 万顶点的顶点着色器）
-    if (canopyMeshes.leaf) canopyMeshes.leaf.visible = canopyOn && leafBox.distanceToPoint(camera.position) * CAN_U.uZoom.value * 0.82 < CAN_U.uFar.value;
     // 太阳方向转到视空间（镜头刚被 nav 挪过，先更新矩阵）
     camera.updateMatrixWorld();
     if (app.sun) sunV.copy(app.sun.position).sub(app.sun.target.position);
     if (sunV.lengthSq() < 1e-6) sunV.set(0, 1, 0);
     CAN_U.uSunV.value.copy(sunV).transformDirection(camera.matrixWorldInverse);
   });
-  return { trees, blobs: blobs.filter(b => !b.cut) };
+  return { trees, blobs: kept };
+}
+
+// 只进阴影 pass 的材质：主 pass 里把顶点扔到裁剪空间外（不光栅化、不写颜色和深度），阴影 pass 用 three 自己的深度材质
+function shadowOnlyMat(){
+  return new THREE.ShaderMaterial({
+    vertexShader: 'void main(){ gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }',
+    fragmentShader: 'void main(){ gl_FragColor = vec4(0.0); }',
+    colorWrite: false, depthWrite: false,
+  });
 }
 
 // 落叶的底光（自发光）强度：阴影里的落叶仍然是饱和的金黄（实拍里树影下的叶子也不发灰）；夜里收掉，交给路灯光池

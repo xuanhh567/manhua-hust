@@ -163,7 +163,7 @@ export function build(app){
   for (const x of [-30, -21, -12, -3, 6, 15, 24, 33, 42]){
     const pit = mesh(new THREE.BoxGeometry(1.5, 0.06, 1.5), pitMat, false, true);
     pit.position.set(x, GROUND_Y + 0.02, 22.6); world.add(pit);
-    trees.push({ x: x + rr(-0.3, 0.3), y: GROUND_Y, z: 22.6 + rr(-0.2, 0.2), h: rr(8.5, 10), r: rr(3.0, 3.6), lean: [0, -0.4] });
+    trees.push({ x: x + rr(-0.3, 0.3), y: GROUND_Y, z: 22.6 + rr(-0.2, 0.2), h: rr(8.5, 10), r: rr(3.0, 3.6) * 1.3, stretch: [1.3, 1], lean: [0, -0.4] });   // 冠幅放大 1.3 倍、沿人行道再拉长 1.3 倍：相邻树冠在人行道上空连起来（不多取随机数）
   }
   // 河边一排：种在北岸岸线往岸上退 3 m 的地方（岸是斜的，按 x 处的岸线算），都在 B 楼南头和楼后服务道的外面
   const bankZ = (x) => { let z = -Infinity; for (let i = 0; i < river.length; i++){ const a = river[i], b = river[(i + 1) % river.length]; if (a[0] === b[0] || (a[0] - x) * (b[0] - x) > 0) continue; z = Math.max(z, a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0])); } return z; };

@@ -237,13 +237,13 @@ export function build(app){
       if (s > 0 && Math.abs(z - YUNYUAN_Z) < 5.5) continue;
       if (TREE_CROSS.some(([cs, cz]) => cs === s && Math.abs(z - cz) < 2.2)) continue;
       const t = { x: s * (TREE_X + rr(-0.12, 0.12)), y: GROUND_Y, z: z + rr(-0.35, 0.35), h: rr(16, 19), side: s,
-        r: rr(5.6, 6.4), rz: rr(4.8, 5.4), reach: rr(2.2, 2.7), clipX: 0.7, seed: 500 + i * 17 + (s > 0 ? 7 : 0) };
+        r: rr(5.6, 6.4), rz: rr(4.8, 5.4), reach: rr(2.2, 2.7), clipX: 1.9, seed: 500 + i * 17 + (s > 0 ? 7 : 0) };
       trees.push(t); pits.push([t.x, t.z]);
     }
   });
   // 路东 z≈10、17 两棵正好落在 7.9 和 18 两个服务路口上不种，两口中间补一棵，免得树行断出 21 m 的空档
   // （参数写死、不取全局随机数，后面的布局不跟着变；离两个路口的边各 ≥1.7 m）
-  { const t = { x: TREE_X + 0.04, y: GROUND_Y, z: 13.5, h: 17.4, side: 1, r: 6.0, rz: 5.1, reach: 2.45, clipX: 0.7, seed: 693 };
+  { const t = { x: TREE_X + 0.04, y: GROUND_Y, z: 13.5, h: 17.4, side: 1, r: 6.0, rz: 5.1, reach: 2.45, clipX: 1.9, seed: 693 };
     trees.push(t); pits.push([t.x, t.z]); }
   const wood = plantPlanes(app, trees);
   // 自由视角：树干的碰撞盒。分叉处（约 3–4 m）往上还有几根近乎竖直的主枝一直长到 6–8 m，盒顶只到分叉的话，

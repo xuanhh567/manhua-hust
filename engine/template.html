@@ -121,6 +121,12 @@ button:focus-visible{outline:3px solid #3b7bd6;outline-offset:2px}
   .pin span{display:none}
   .toast{white-space:normal;text-align:center;max-width:calc(100% - 32px);width:max-content}
 }
+/* dock 又多了「团团/叶片」：420 宽以下按钮间距和左右留白再收一点，390、375、360 宽一行都放得下（按钮里的字不折行） */
+.dock .seg button,.dock .solo{white-space:nowrap}
+@media (max-width:420px){
+  .dock{gap:3px}
+  .dock .seg button,.dock .solo{padding:7px 4px}
+}
 /* 360 宽的安卓屏：字号再小一号；更窄（320）时 dock 折成两行 */
 @media (max-width:370px){
   .dock .seg button,.dock .solo{font-size:12px}
@@ -175,6 +181,7 @@ button:focus-visible{outline:3px solid #3b7bd6;outline-offset:2px}
   </div>
   <button type="button" class="solo" id="roam" aria-pressed="false">漫游</button>
   <button type="button" class="solo" id="free" aria-pressed="false">自由</button>
+  <button type="button" class="solo" id="leafstyle" title="树叶形状：团团 / 叶片（L 键切换）">团团</button>
 </nav>
 
 <div class="msg" id="msg">正在搭场景…</div>
