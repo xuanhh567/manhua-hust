@@ -201,22 +201,42 @@ export function steppingStones(app, list, { top, bottom }){
   return inst;
 }
 
-/* ---------- 荷 ---------- */
-// 荷叶：中间低、边缘高的浅碗，边缘有起伏
-function leafGeo(){
-  const R = 3, N = 18, pos = [], idx = [];
-  pos.push(0, 0, 0);
-  for (let j = 1; j <= R; j++){
-    const r = j / R;
-    for (let i = 0; i < N; i++){
-      const a = i / N * Math.PI * 2;
+/* ---------- 荷 ----------
+ * 几千片叶子、几百朵花，每片都要画主画面和倒影两遍（莲蓬还进阴影 pass），面数按三渲二描边下看不出棱角的下限给：
+ *   叶子：外圈 15 边（边缘起伏、轮廓照旧），内圈只要 5 个点撑出碗形（25 个三角形，原来 45）。内圈 3 个点、外圈 12 边都试过：
+ *     前者叶面上多出好几道墨线折痕，后者近处叶子的轮廓看得出棱角
+ *   花瓣：4×4 的扁球（正面看轮廓和原来 6×4 的一样，只是截面从六边变成菱形；瓣只有 3 cm 厚，看不出来），花心六棱台
+ *   花苞：八棱的水滴形（去掉贴着轴的退化三角形）；梗：不封口的三棱柱；莲蓬八棱台、花心六棱台，都只封顶面
+ * 另外按距离换档（见 lotus 的 LOD）：镜头离荷塘最近的叶子也有 95 m 以上（全景）时，叶子、花、苞、莲蓬换成远看版本（梗照画）；
+ * 倒影只有半分辨率，还被波纹扭着，一直用更省的版本 */
+// 圆柱去掉底面（CylinderGeometry 的第 2 组），朝下看不见的那一圈三角形不画
+function noBottom(g){
+  const b = g.groups[2], idx = g.index.array;
+  g.setIndex(Array.from(idx.slice(0, b.start)).concat(Array.from(idx.slice(b.start + b.count))));
+  g.clearGroups();
+  return g;
+}
+// 荷叶：中间低、边缘高的浅碗，边缘有起伏。N：外圈点数；Nin：内圈（半径一半处）点数，N 要是它的整数倍；Nin = 0 时只有一圈（浅锥，远看用）
+function leafGeo(N = 15, Nin = 5){
+  const pos = [0, 0, 0], idx = [];
+  const ring = (n, r, off = 0) => {
+    for (let i = 0; i < n; i++){
+      const a = (i + off) / n * Math.PI * 2;
       pos.push(Math.cos(a) * r, 0.16 * r * r + 0.05 * r * r * r * Math.sin(a * 5 + 1.3), Math.sin(a) * r);
     }
-  }
-  for (let i = 0; i < N; i++) idx.push(0, 1 + (i + 1) % N, 1 + i);
-  for (let j = 1; j < R; j++) for (let i = 0; i < N; i++){
-    const a = 1 + (j - 1) * N + i, b = 1 + (j - 1) * N + (i + 1) % N, c = a + N, d = b + N;
-    idx.push(a, b, c, b, d, c);
+  };
+  const n0 = Nin || N;
+  ring(n0, Nin ? 0.5 : 1, Nin && Nin < N ? 0.5 : 0);   // 内圈点比外圈少时，每个内点放在它连的那 k 段外圈的正中间，扇面左右对称，折痕少
+  for (let i = 0; i < n0; i++) idx.push(0, 1 + (i + 1) % n0, 1 + i);
+  if (Nin){
+    // 内圈一段对外圈 k 段：内点和外圈这 k 段各连一个三角形，再补一个三角形接到下一个内点
+    ring(N, 1);
+    const o = 1 + Nin, k = N / Nin;
+    for (let i = 0; i < Nin; i++){
+      const a = 1 + i, b = 1 + (i + 1) % Nin;
+      for (let j = 0; j < k; j++) idx.push(a, o + (i * k + j + 1) % N, o + i * k + j);
+      idx.push(a, b, o + ((i + 1) * k) % N);
+    }
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
@@ -236,13 +256,30 @@ function leafTex(){
   g.fillStyle = 'rgba(255,255,210,0.9)'; g.beginPath(); g.arc(64, 64, 6, 0, 6.283); g.fill();
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
 }
-// 荷花：两圈花瓣拢成杯状，瓣根白、瓣尖粉，中间黄色莲蓬
-function flowerGeo(){
+// 花瓣薄片（倒影用，材质是双面的）：根、半腰一排（左、中、右）、尖，4 个三角形。
+//   宽度按原来扁球的椭圆取，中线往外鼓 2 cm（原来扁球外表面的位置），两边往里收成勺形。
+//   主画面不用它：薄片没有厚度，侧着看只剩一条线，远处几个像素的花粉色面积少一大半；近看瓣尖也比扁球尖
+function petalGeo(len){
+  const W = 0.055 * len / 0.16, w = W * Math.sin(Math.PI * 0.45) * 1.02;
+  const pos = [0, 0, 0, -w, 0.45 * len, 0, 0, 0.45 * len, -0.02, w, 0.45 * len, 0, 0, len, -0.004];
+  const idx = [0, 3, 2, 0, 2, 1, 1, 2, 4, 2, 3, 4];
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
+  return g;
+}
+// 荷花：两圈花瓣拢成杯状，瓣根白、瓣尖粉，中间黄色莲蓬。cs：花心的边数
+//   rows = 4：花瓣是 4×4 的扁球（近看用。纬线和原来 6×4 的一样，正面看轮廓不变，只是截面从六边变成菱形，瓣只有 3 cm 厚看不出来）
+//   rows = 3：4×3 的扁球（远看用，每朵 220 个三角形。瓣尖稍尖，近看一朵花像皇冠，70 m 外只有六七个像素看不出来；
+//     扁球有厚度，侧着看也有粉色，远处的花和近看档一样粉。单排薄片试过：70 m 外粉色像素只剩三成）
+//   flat = true：花瓣是弯的薄片（见 petalGeo，倒影用）
+function flowerGeo(flat = false, cs = 6, rows = 4){
   const parts = [];
   const pink = C('#ef8fb0'), white = C('#fbeef2'), tc = new THREE.Color();
   const ring = (n, tilt, len, off) => {
     for (let i = 0; i < n; i++){
-      const g = new THREE.SphereGeometry(1, 8, 6); g.translate(0, 1, 0); g.scale(0.055 * len / 0.16, len / 2, 0.028);
+      let g;
+      if (flat) g = petalGeo(len);
+      else { g = new THREE.SphereGeometry(1, 4, rows); g.translate(0, 1, 0); g.scale(0.055 * len / 0.16, len / 2, 0.028); }
       g.rotateX(-tilt); g.rotateY(i / n * Math.PI * 2 + off);
       const p = g.attributes.position, col = [];
       for (let k = 0; k < p.count; k++){ tc.copy(white).lerp(pink, clamp(p.getY(k) / len, 0, 1) ** 1.4); col.push(tc.r, tc.g, tc.b); }
@@ -251,22 +288,34 @@ function flowerGeo(){
     }
   };
   ring(6, 0.38, 0.17, 0); ring(7, 0.78, 0.16, 0.4);
-  const c = new THREE.CylinderGeometry(0.045, 0.03, 0.05, 10); c.translate(0, 0.05, 0);
+  const c = noBottom(new THREE.CylinderGeometry(0.045, 0.03, 0.05, cs)); c.translate(0, 0.05, 0);
   const cc = []; for (let k = 0; k < c.attributes.position.count; k++) cc.push(...C('#e8c64a').toArray());
   c.setAttribute('color', new THREE.Float32BufferAttribute(cc, 3));
   parts.push(c);
   for (const g of parts){ g.deleteAttribute('uv'); }
   return mergeGeometries(parts.map(g => g.index ? g.toNonIndexed() : g));
 }
-// 花苞：尖头的水滴形
-function budGeo(){
-  const pts = [[0, 0], [0.04, 0.02], [0.06, 0.07], [0.055, 0.12], [0.03, 0.17], [0, 0.21]].map(([a, b]) => new THREE.Vector2(a, b));
-  return new THREE.LatheGeometry(pts, 9);
+// 花苞：尖头的水滴形，底尖和顶尖各收成一点（去掉贴着轴的退化三角形）
+//   近看：轮廓和原来一样（底下圆、顶上尖的四圈），八棱（64 个三角形）。六棱、三圈试过：近处的苞底下变尖、侧面有棱角
+//   lo：两圈六棱（远看、倒影用）
+function budGeo(lo = false){
+  const pts = (lo ? [[0, 0], [0.058, 0.065], [0.045, 0.14], [0, 0.21]] : [[0, 0], [0.04, 0.02], [0.06, 0.07], [0.055, 0.12], [0.03, 0.17], [0, 0.21]]).map(([a, b]) => new THREE.Vector2(a, b));
+  return dropDegenerate(new THREE.LatheGeometry(pts, lo ? 6 : 8));
 }
-// 莲蓬：上宽下窄的小圆台
-function podGeo(){ const g = new THREE.CylinderGeometry(0.075, 0.035, 0.08, 12); g.translate(0, 0.04, 0); return g; }
-// 梗：单位高度的细圆柱，底在原点
-function stalkGeo(){ const g = new THREE.CylinderGeometry(1, 1, 1, 5); g.translate(0, 0.5, 0); return g; }
+// 去掉面积为 0 的三角形（LatheGeometry 的轮廓两头在轴上，贴着轴的那一圈每格有一个三角形是退化的）
+function dropDegenerate(g){
+  const p = g.attributes.position, idx = g.index.array, keep = [], A = new THREE.Vector3(), B = new THREE.Vector3(), Cc = new THREE.Vector3();
+  for (let i = 0; i < idx.length; i += 3){
+    A.fromBufferAttribute(p, idx[i]); B.fromBufferAttribute(p, idx[i + 1]); Cc.fromBufferAttribute(p, idx[i + 2]);
+    if (B.sub(A).cross(Cc.sub(A)).lengthSq() > 1e-14) keep.push(idx[i], idx[i + 1], idx[i + 2]);
+  }
+  g.setIndex(keep);
+  return g;
+}
+// 莲蓬：上宽下窄的小圆台（底面朝下看不见，不封）
+function podGeo(seg = 8){ const g = noBottom(new THREE.CylinderGeometry(0.075, 0.035, 0.08, seg)); g.translate(0, 0.04, 0); return g; }
+// 梗：单位高度的细三棱柱（粗 2–3 cm，看不出几条棱），底在原点。两头不封口：下端在水里，上端插在叶子、花托里
+function stalkGeo(){ const g = new THREE.CylinderGeometry(1.1, 1.1, 1, 3, 1, true); g.translate(0, 0.5, 0); return g; }   // 半径放大一成，三棱柱看上去和原来的四棱柱一样粗
 
 // 各季节的荷塘状态（插值）
 //   cover：长着的叶子比例；grow：叶片大小；rise：立叶出水的高度比例（0 就是贴水的浮叶）
@@ -280,7 +329,9 @@ const LS = {
 const KEYS = ['cover', 'grow', 'rise', 'flower', 'bud', 'pod', 'brown', 'droop', 'dry'];
 
 // spots：[{ x, z, s? }]（s 是叶子大小倍数），每个点长一片叶子（立叶或浮叶），部分点另外长花、花苞、莲蓬或枯梗；waterY 水面高度；dryRate 冬天枯梗的比例
-export function lotus(app, spots, { waterY, seed = 4242, dryRate = 0.14 } = {}){
+// reflector：可选，pond() 返回的 water。给了的话，倒影里的叶子和花换成低面数的版本
+// 每次重排只把长着的叶子、花、梗依次写进实例数组，InstancedMesh.count 设成实际个数（缩成 0 的不再占顶点），一个都没有时整个隐藏
+export function lotus(app, spots, { waterY, seed = 4242, dryRate = 0.14, reflector = null } = {}){
   const rnd = mulberry32(seed), lr = (a, b) => a + (b - a) * rnd();
   const { M, Q, P, S, E } = tmp;
   const items = spots.map((s) => {
@@ -305,11 +356,11 @@ export function lotus(app, spots, { waterY, seed = 4242, dryRate = 0.14 } = {}){
   leafMat.customProgramCacheKey = () => 'lotus-leaf';
   const leafI = new THREE.InstancedMesh(leafGeo(), leafMat, nLeaf);
   const stalkI = new THREE.InstancedMesh(stalkGeo(), toon(0xffffff), nRaised + nFl + nBud + nPod + nDry * 2);
-  const flI = new THREE.InstancedMesh(flowerGeo(), toon(0xffffff, { vertexColors: true, emissive: 0xffd6e4, emissiveIntensity: 0.15 }), Math.max(1, nFl));
+  const flI = new THREE.InstancedMesh(flowerGeo(), toon(0xffffff, { vertexColors: true, side: THREE.DoubleSide, emissive: 0xffd6e4, emissiveIntensity: 0.15 }), Math.max(1, nFl));
   const budI = new THREE.InstancedMesh(budGeo(), toon('#ef8fb0'), Math.max(1, nBud));
   const podI = new THREE.InstancedMesh(podGeo(), toon(0xffffff), Math.max(1, nPod));
   for (const m of [leafI, stalkI, flI, budI, podI]){
-    m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.castShadow = m === flI || m === podI; m.receiveShadow = true; m.frustumCulled = false;   // 几千片荷叶不进阴影 pass，省一大半顶点
+    m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.castShadow = m === podI; m.receiveShadow = true; m.frustumCulled = false;   // 几千片荷叶、几百朵花不进阴影 pass（花的影子只有巴掌大，落在叶子上看不出来），省一大半顶点
     app.world.add(m);
   }
   leafI.setColorAt(0, C('#ffffff')); stalkI.setColorAt(0, C('#ffffff')); podI.setColorAt(0, C('#ffffff'));
@@ -320,19 +371,20 @@ export function lotus(app, spots, { waterY, seed = 4242, dryRate = 0.14 } = {}){
   let first = true, lastKey = '';
   const BROWN = C('#8d6b3a'), BROWN2 = C('#6d5434'), STALK_G = C('#5f8f45'), STALK_D = C('#4a3c30'), POD_G = C('#7fa252'), POD_D = C('#3d3128'), col = new THREE.Color();
   const Y = new THREE.Vector3(), D = new THREE.Vector3(), Q2 = new THREE.Quaternion();
-  const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+  let si = 0;
 
-  // 一根梗：从 a 到 b
-  function stalk(i, ax, ay, az, bx, by, bz, r, c){
+  // 一根梗：从 a 到 b（太短、太细的不写）
+  function stalk(ax, ay, az, bx, by, bz, r, c){
     D.set(bx - ax, by - ay, bz - az);
     const len = D.length();
-    if (len < 1e-3 || r < 1e-4){ stalkI.setMatrixAt(i, zero); return; }
+    if (len < 1e-3 || r < 1e-4) return;
     Q.setFromUnitVectors(UP, D.divideScalar(len));
-    M.compose(P.set(ax, ay, az), Q, S.set(r, len, r)); stalkI.setMatrixAt(i, M); stalkI.setColorAt(i, c);
+    M.compose(P.set(ax, ay, az), Q, S.set(r, len, r)); stalkI.setMatrixAt(si, M); stalkI.setColorAt(si, c); si++;
   }
 
   function rebuild(){
-    let li = 0, si = 0, fi = 0, bi = 0, pi = 0;
+    let li = 0, fi = 0, bi = 0, pi = 0;
+    si = 0;
     const leafGreen = green;
     for (const it of items){
       // 叶子：rank < cover 才长着；边界附近渐变，季节切换时一片片冒出来或缩回去
@@ -344,19 +396,18 @@ export function lotus(app, spots, { waterY, seed = 4242, dryRate = 0.14 } = {}){
       const tilt = it.tilt + droop * (0.4 + 0.7 * it.rank3);
       const ly = waterY + 0.02 + h + (it.raised ? 0 : 0.005 * it.rank3);
       const lx = it.x + it.lean[0] * h, lz = it.z + it.lean[1] * h;
-      if (sc < 1e-3) leafI.setMatrixAt(li, zero);
-      else {
+      if (sc >= 1e-3){
         Q.setFromEuler(E.set(Math.cos(it.tiltDir) * tilt, it.yaw, Math.sin(it.tiltDir) * tilt));
         // 黄褐的残叶边缘卷起、变小
         const crumple = brown ? 1 - 0.35 * cur.droop : 1;
         M.compose(P.set(lx, ly, lz), Q, S.set(sc * crumple, sc * (it.raised ? (brown ? 1.8 : 1) : 0.25), sc * crumple));
         leafI.setMatrixAt(li, M);
+        if (brown) col.copy(BROWN).lerp(BROWN2, it.rank3).offsetHSL(0, 0, it.v * 0.04);
+        else col.copy(leafGreen).offsetHSL(it.v * 0.015, 0, it.v * 0.05);
+        leafI.setColorAt(li, col);
+        li++;
       }
-      if (brown) col.copy(BROWN).lerp(BROWN2, it.rank3).offsetHSL(0, 0, it.v * 0.04);
-      else col.copy(leafGreen).offsetHSL(it.v * 0.015, 0, it.v * 0.05);
-      leafI.setColorAt(li, col);
-      li++;
-      if (it.raised) stalk(si++, it.x, waterY - 0.3, it.z, lx, ly, lz, 0.014 * (sc > 1e-3 ? 1 : 0), brown ? BROWN2 : STALK_G);
+      if (it.raised) stalk(it.x, waterY - 0.3, it.z, lx, ly, lz, 0.014 * (sc > 1e-3 ? 1 : 0), brown ? BROWN2 : STALK_G);
       // 花、苞、莲蓬：立在叶子上方
       if (it.kind !== 'none'){
         const amt = it.kind === 'flower' ? cur.flower : it.kind === 'bud' ? cur.bud : cur.pod;
@@ -366,23 +417,66 @@ export function lotus(app, spots, { waterY, seed = 4242, dryRate = 0.14 } = {}){
         const dead = it.kind === 'pod' ? cur.dry : 0;
         // 冬天的枯莲蓬垂下头
         Q.setFromEuler(E.set(dead * 1.6 * Math.cos(it.yaw), it.yaw, dead * 1.6 * Math.sin(it.yaw)));
-        M.compose(P.set(fx, fh, fz), Q, S.setScalar(Math.max(s, 1e-4)));
-        const target = it.kind === 'flower' ? flI : it.kind === 'bud' ? budI : podI;
-        target.setMatrixAt(it.kind === 'flower' ? fi++ : it.kind === 'bud' ? bi++ : pi, s > 1e-3 ? M : zero);
-        if (it.kind === 'pod'){ podI.setColorAt(pi, col.copy(POD_G).lerp(POD_D, Math.max(cur.brown, dead))); pi++; }
-        stalk(si++, fx, waterY - 0.3, fz, fx, fh, fz, 0.013 * (s > 1e-3 ? 1 : 0), it.kind === 'pod' ? col.copy(STALK_G).lerp(STALK_D, cur.brown) : STALK_G);
+        if (s > 1e-3){
+          M.compose(P.set(fx, fh, fz), Q, S.setScalar(s));
+          if (it.kind === 'flower') flI.setMatrixAt(fi++, M);
+          else if (it.kind === 'bud') budI.setMatrixAt(bi++, M);
+          else { podI.setMatrixAt(pi, M); podI.setColorAt(pi, col.copy(POD_G).lerp(POD_D, Math.max(cur.brown, dead))); pi++; }
+        }
+        stalk(fx, waterY - 0.3, fz, fx, fh, fz, 0.013 * (s > 1e-3 ? 1 : 0), it.kind === 'pod' ? col.copy(STALK_G).lerp(STALK_D, cur.brown) : STALK_G);
       }
       // 枯梗：一段竖着，上面一段折下来
       if (it.dry){
         const s = clamp(cur.dry * 1.4 - it.rank * 0.4, 0, 1);
         const r = 0.009 * (s > 1e-3 ? 1 : 0);
         const hx = it.x + it.lean[0] * 2, hy = waterY + it.dryH * s, hz = it.z + it.lean[1] * 2;
-        stalk(si++, it.x, waterY - 0.2, it.z, hx, hy, hz, r, STALK_D);
+        stalk(it.x, waterY - 0.2, it.z, hx, hy, hz, r, STALK_D);
         const a = it.dryBend, ex = hx + Math.sin(a) * Math.cos(it.dryYaw) * it.dryLen * s, ey = hy + Math.cos(a) * it.dryLen * s, ez = hz + Math.sin(a) * Math.sin(it.dryYaw) * it.dryLen * s;
-        stalk(si++, hx, hy, hz, ex, Math.max(ey, waterY + 0.02), ez, r * 0.9, STALK_D);
+        stalk(hx, hy, hz, ex, Math.max(ey, waterY + 0.02), ez, r * 0.9, STALK_D);
       }
     }
-    for (const m of [leafI, stalkI, flI, budI, podI]){ m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; }
+    for (const [m, n] of [[leafI, li], [stalkI, si], [flI, fi], [budI, bi], [podI, pi]]){
+      m.count = n; m.visible = n > 0;
+      m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true;
+    }
+  }
+  // 按距离换档：镜头到荷塘（所有叶子点的外接盒，高到水面上 1.6 m）的最近距离超过 FAR 米时，所有叶子都在 FAR 米以外，
+  //   叶子换成一圈 12 边的浅锥，花瓣换成 4×3 的扁球（见 flowerGeo），花苞、莲蓬也换省的，莲蓬不投影；
+  //   回到 FAR_BACK 米以内换回来（不来回跳）。FAR 取 95 m：每米约 1308/d 像素（fov 34°、800 px 高），叶子直径 0.5–1 m 只剩 7–14 px，
+  //   换档前后逐像素比只差在叶子边上零星的像素（70 m 处换档时差得多一些，叶面明暗和倒影都看得出变化）。
+  //   默认全景离荷塘 108–116 m（左右转的范围内），竖屏更远，都在远看档；滚轮拉近到 85 m 以内就是近看档
+  // 梗（三棱柱，每根 6 个三角形）主画面里一直画：全景里它是立叶、花底下那一两个像素的竖线，拉近时更明显，DPR 2 的屏上更清楚，不能省；
+  //   远看档只在倒影里不画（倒影半分辨率，85 m 外梗不到 0.25 px）
+  // 画倒影时叶子再降一档，花、苞、莲蓬一直用省的版本（倒影只有半分辨率，还被波纹扭着，看不出少了面）
+  // 浮叶的倒影不能省：低机位（02）看过去，贴水的叶子底下有一大块深色倒影
+  // 只是换 geometry、改 visible，不加绘制调用
+  const FAR = 95, FAR_BACK = 85;
+  // [网格, 近看, 远看, 近看时的倒影, 远看时的倒影]
+  const leafLo = leafGeo(12, 0), flLo = flowerGeo(true, 4), budLo = budGeo(true), podLo = podGeo(6);
+  const LOD = [
+    [leafI, leafI.geometry, leafLo, leafLo, leafGeo(9, 0)],
+    [flI, flI.geometry, flowerGeo(false, 4, 3), flLo, flLo],
+    [budI, budI.geometry, budLo, budLo, budLo],
+    [podI, podI.geometry, podLo, podLo, podLo],
+  ];
+  let bx0 = 1e9, bx1 = -1e9, bz0 = 1e9, bz1 = -1e9;
+  for (const s of spots){ bx0 = Math.min(bx0, s.x); bx1 = Math.max(bx1, s.x); bz0 = Math.min(bz0, s.z); bz1 = Math.max(bz1, s.z); }
+  let far = false;
+  app.onFrame((camera) => {
+    const p = camera.position;
+    const d = Math.hypot(Math.max(bx0 - p.x, 0, p.x - bx1), Math.max(waterY - p.y, 0, p.y - waterY - 1.6), Math.max(bz0 - p.z, 0, p.z - bz1));
+    far = far ? d > FAR_BACK : d > FAR;
+    for (const L of LOD) L[0].geometry = far ? L[2] : L[1];
+    podI.castShadow = !far;
+  });
+  if (reflector){
+    const before = reflector.onBeforeRender;
+    reflector.onBeforeRender = function(...args){
+      const sv = stalkI.visible;
+      for (const L of LOD) L[0].geometry = far ? L[4] : L[3];
+      if (far) stalkI.visible = false;
+      try { before.apply(this, args); } finally { for (const L of LOD) L[0].geometry = far ? L[2] : L[1]; stalkI.visible = sv; }
+    };
   }
 
   app.onUpdate((dt) => {

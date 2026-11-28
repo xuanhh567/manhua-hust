@@ -27,12 +27,17 @@ export function pickFx(want){
   return { ...FX_LEVELS[coarse && cores <= 4 ? 'low' : 'high'] };
 }
 
+// 墨线采样步长（纹素）：深度图是最近点采样，实际只会落到整数个纹素上；DPR 1.5 时偏 1.5 个纹素正好压在两个纹素的分界上，
+// 一会儿取到隔壁、一会儿取到隔两格，楼面上出一片横竖条纹。所以取整（1.5 → 2，1.25、0.85 → 1；DPR 1 和 2 不变）
+const inkThick = (d) => Math.max(1, Math.round(d));
+
 const VERT = `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
 const pass = (o) => new THREE.ShaderMaterial({ vertexShader: VERT, depthTest: false, depthWrite: false, ...o });
 
 // fx：可选，见 FX_LEVELS；不传时等于 pickFx()
+// 运行时降画质（core.js 的 createQuality）会调 setDPR 换内部分辨率、setFx 关辉光或减光束采样
 export function createPost(renderer, DPR, fx){
-  fx = fx || pickFx();
+  fx = { ...(fx || pickFx()) };
   let rt, rtA, rtB, rtC, rtD;
   const scene = new THREE.Scene(), cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   // 光效关掉时绑这张 1×1 黑图，合成 pass 不用分支编译
@@ -40,7 +45,7 @@ export function createPost(renderer, DPR, fx){
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       tColor: { value: null }, tDepth: { value: null }, texel: { value: new THREE.Vector2() }, cNear: { value: 0.3 }, cFar: { value: 420 },
-      thick: { value: DPR }, pixAng: { value: 0.0005 }, ink: { value: C('#2b211d') }, night: { value: 0 },
+      thick: { value: inkThick(DPR) }, pixAng: { value: 0.0005 }, ink: { value: C('#2b211d') }, night: { value: 0 },
       fogNear: { value: 110 }, fogFar: { value: 300 },
       // 光效合成：rayK 光束强度（0 关），rayCol 光束颜色，rayBand 色阶化程度（0 柔光，1 三档硬边），bloomK 辉光强度
       tRays: { value: black }, tBloom: { value: black }, rayK: { value: 0 }, rayCol: { value: C('#ffb36b') }, rayBand: { value: 0.5 }, bloomK: { value: 0 },
@@ -144,8 +149,14 @@ export function createPost(renderer, DPR, fx){
         gl_FragColor = vec4(sum / wsum, 0.0, 0.0, 1.0);
       }`,
   });
-  const ray1 = blurRays(fx.taps), ray2 = blurRays(fx.taps);
-  ray2.uniforms.jitter.value = 0; ray2.uniforms.stepDiv.value = fx.taps;
+  // TAPS 是编译期常量，采样数变了要换材质（第一次用时编译一次）
+  let ray1, ray2;
+  function makeRays(){
+    if (ray1){ ray1.dispose(); ray2.dispose(); }
+    ray1 = blurRays(fx.taps); ray2 = blurRays(fx.taps);
+    ray2.uniforms.jitter.value = 0; ray2.uniforms.stepDiv.value = fx.taps;
+  }
+  makeRays();
 
   /* ---------- 辉光 ---------- */
   // 提取：4 次双线性采样（各偏 1 个全分辨率纹素）正好平均一个 4×4 块，小窗户、灯头不会闪
@@ -190,8 +201,10 @@ export function createPost(renderer, DPR, fx){
   const fxType = half ? THREE.HalfFloatType : THREE.UnsignedByteType;
   const lowRT = (w, h) => new THREE.WebGLRenderTarget(w, h, { type: fxType, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false });
 
+  // 主贴图跟画布的绘制缓冲一样大（CSS 尺寸 × DPR）；光效贴图再缩小 fx.div 倍
+  let w = 1, h = 1;
   function resize(){
-    const w = Math.max(1, Math.floor(innerWidth * DPR)), h = Math.max(1, Math.floor(innerHeight * DPR));
+    w = Math.max(1, Math.floor(innerWidth * DPR)); h = Math.max(1, Math.floor(innerHeight * DPR));
     if (rt) rt.dispose();
     rt = new THREE.WebGLRenderTarget(w, h, { depthTexture: new THREE.DepthTexture(w, h) });
     rt.texture.colorSpace = THREE.SRGBColorSpace;
@@ -199,17 +212,20 @@ export function createPost(renderer, DPR, fx){
     mat.uniforms.tColor.value = rt.texture;
     mat.uniforms.tDepth.value = rt.depthTexture;
     mat.uniforms.texel.value.set(1 / w, 1 / h);
+    const su = srcMat.uniforms;
+    su.tColor.value = rt.texture; su.tDepth.value = rt.depthTexture; su.texel.value.set(1 / w, 1 / h);
+    brightMat.uniforms.tColor.value = rt.texture; brightMat.uniforms.texel.value.set(1 / w, 1 / h);
+    resizeLow();
+  }
+  function resizeLow(){
     const lw = Math.max(1, Math.ceil(w / fx.div)), lh = Math.max(1, Math.ceil(h / fx.div));
     for (const t of [rtA, rtB, rtC, rtD]) if (t) t.dispose();
     rtA = rtB = rtC = rtD = null;
     mat.uniforms.tRays.value = mat.uniforms.tBloom.value = black;   // 旧贴图已释放，下一帧用到时再指过去
     if (fx.rays){ rtA = lowRT(lw, lh); rtB = lowRT(lw, lh); }
     if (fx.bloom){ rtC = lowRT(lw, lh); rtD = lowRT(lw, lh); }
-    const su = srcMat.uniforms;
-    su.tColor.value = rt.texture; su.tDepth.value = rt.depthTexture; su.texel.value.set(1 / w, 1 / h);
-    brightMat.uniforms.tColor.value = rt.texture; brightMat.uniforms.texel.value.set(1 / w, 1 / h);
     gaussH.uniforms.dir.value.set(1 / lw, 0); gaussV.uniforms.dir.value.set(0, 1 / lh);
-    for (const m of [ray1, ray2]) m.uniforms.aspect.value = w / h;
+    ray1.uniforms.aspect.value = ray2.uniforms.aspect.value = w / h;
   }
   resize();
 
@@ -224,6 +240,19 @@ export function createPost(renderer, DPR, fx){
     uniforms: mat.uniforms,
     resize,
     fx, tune,
+    // 换内部分辨率：画布 CSS 尺寸不变（调用方先 renderer.setPixelRatio），墨线粗细按设备像素跟着变，屏幕上看还是一样粗
+    setDPR(d){
+      if (d === DPR) return;
+      DPR = d; mat.uniforms.thick.value = inkThick(d);
+      resize();
+    },
+    // 改光效质量：o 是 { rays, bloom, taps } 的一部分。只重建光效贴图，主贴图不动
+    setFx(o){
+      const taps = fx.taps;
+      Object.assign(fx, o);
+      if (fx.taps !== taps) makeRays();
+      resizeLow();
+    },
     // opts：可选 { raysMul }，光束强度再乘一个系数（core 在全景时压低，免得整片天空的光把箱庭糊掉）
     render(world, camera, cur, opts){
       const u = mat.uniforms;
@@ -252,7 +281,8 @@ export function createPost(renderer, DPR, fx){
         // 太阳的屏幕位置（uv），离得太远时夹住，只要方向
         sp.copy(cur.dir).multiplyScalar(100).add(camera.position).project(camera);
         const sx = THREE.MathUtils.clamp(sp.x * 0.5 + 0.5, -20, 21), sy = THREE.MathUtils.clamp(sp.y * 0.5 + 0.5, -20, 21);
-        for (const m of [ray1, ray2]){ m.uniforms.sunUV.value.set(sx, sy); m.uniforms.len.value = tune.rayLen; }
+        ray1.uniforms.sunUV.value.set(sx, sy); ray2.uniforms.sunUV.value.set(sx, sy);
+        ray1.uniforms.len.value = ray2.uniforms.len.value = tune.rayLen;
         draw(srcMat, rtA);
         ray1.uniforms.tSrc.value = rtA.texture; draw(ray1, rtB);
         ray2.uniforms.tSrc.value = rtB.texture; draw(ray2, rtA);

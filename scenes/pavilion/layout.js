@@ -384,7 +384,7 @@ export function build(app){
     if (Math.hypot(px - 5.5, pz - 26.6) < 2.0) continue;     // 02 机位镜头跟前让开，不然一片叶子糊满画面
     spots.push({ x: px, z: pz, s: near ? 1 : 1.3 });
   }
-  lotus(app, spots, { waterY: WATER_Y, dryRate: 0.06 });
+  lotus(app, spots, { waterY: WATER_Y, dryRate: 0.06, reflector: pd.water });   // 倒影里的荷叶、荷花用低面数版本（见 engine/pond.js）
 
   /* ---------- 树 ----------
    * 北岸鹅卵石路靠陆地一侧：一排落叶大树（秋天金黄，实拍左边那排），路边一棵斜向水面的大樟树

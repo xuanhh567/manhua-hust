@@ -17,6 +17,7 @@ import { addCollider } from '../../engine/building.js';
 import { plantMagnolias, petalCarpet } from '../../engine/magnolia.js';
 import { plantCamphors } from '../../engine/camphor.js';
 import { lanternLamp, bench, bike, scooter, photographer, person, shuttle, addLampPools, walker, zLoop, setFade } from '../../engine/props.js';
+import { staticBatch } from '../../engine/batch.js';
 import OSM from './osm.json';
 
 export const GROUND_Y = 0.12;
@@ -143,11 +144,12 @@ export function build(app){
   for (const o of ROAD) streetBox(app, curbMat, o - 0.12, o + 0.12, Z0, Z1, 0.02, 0.17, false);
   // 停车带（正门前一段不停车）
   for (const [z0, z1] of [[Z0, 30], [52, Z1]]) prism(app, band(PARK[0], PARK[1] - 0.12, z0, z1), parkMat, GROUND_Y + 0.006, 0.1);
-  // 路面标线：两侧白实线、中间白虚线
-  const lineMat = toon('#f2f0ea');
-  for (const o of [ROAD[0] + 0.45, ROAD[1] - 0.45]) prism(app, band(o - 0.08, o + 0.08, Z0, Z1), lineMat, 0.086, 0.02);
+  // 路面标线：两侧白实线、中间白虚线（三十几段合成一个网格）
+  const lineMat = toon('#f2f0ea'), lines = [];
+  for (const o of [ROAD[0] + 0.45, ROAD[1] - 0.45]) lines.push(prism(app, band(o - 0.08, o + 0.08, Z0, Z1), lineMat, 0.086, 0.02));
   const mid = (ROAD[0] + ROAD[1]) / 2;
-  for (let z = Z0 + 1; z < Z1 - 3; z += 6) prism(app, band(mid - 0.08, mid + 0.08, z, z + 2.5), lineMat, 0.086, 0.02);
+  for (let z = Z0 + 1; z < Z1 - 3; z += 6) lines.push(prism(app, band(mid - 0.08, mid + 0.08, z, z + 2.5), lineMat, 0.086, 0.02));
+  staticBatch(world, lines);
 
   /* ---------- 草地：OSM 的绿地 + 推测的几块 ---------- */
   const lawns = [];
@@ -221,8 +223,9 @@ export function build(app){
   plantCamphors(app, [...PLAN.cams, ...PLAN.more]);
 
   /* ---------- 路灯、长椅 ---------- */
-  for (const [x, z] of PLAN.lamps) lanternLamp(app, x, z, { lightOffset: [-1.2, 0] });
-  for (const z of [-38, -3]) bench(app, stripW(z) - 0.9, z, Math.PI);
+  // 16 盏灯、2 张椅子合批（灯杆椅子一个网格、灯笼一个网格；夜里的光晕是精灵，留在各自的灯上）
+  staticBatch(world, [...PLAN.lamps.map(([x, z]) => lanternLamp(app, x, z, { lightOffset: [-1.2, 0] })),
+    ...[-38, -3].map(z => bench(app, stripW(z) - 0.9, z, Math.PI))], { cell: 30 });
 
   /* ---------- 老子像（OSM 有位置）：石基座上一尊长袍立像，双手拢在袖里拱在胸前，长须、发髻，造型是示意 ---------- */
   {
@@ -254,12 +257,13 @@ export function build(app){
     add(new THREE.SphereGeometry(0.12, 10, 8), bronze, 0, 4.6, -0.06);                         // 发髻
     add(new THREE.ConeGeometry(0.14, 0.5, 8), bronzeD, 0, 3.915, 0.35).rotation.x = Math.PI - 0.45;   // 长须：从下巴垂到胸口，贴着袍子
     world.add(g);
+    staticBatch(world, [g]);   // 二十来个零件按材质合成 4 个网格
   }
 
   /* ---------- 停车带：一排排电动车和单车，车头朝路 ---------- */
   const scooterCols = ['#ece9e2', '#2b2b2b', '#9cc3d9', '#ece9e2', '#e8a3b5', '#8a8f96', '#d94f45', '#ece9e2', '#3a3f4a'];
   let k = 0;
-  const parked = [];   // 停着的车的 z（自由视角碰撞用，见下面）
+  const parked = [], vehicles = [];   // 停着的车的 z（自由视角碰撞用，见下面）；车本身最后合批
   for (let z = Z0 + 1.2; z < Z1 - 1; z += rr(0.68, 0.85)){
     if (z > 29 && z < 53) { z = 53; continue; }                            // 正门前不停车
     if (Math.abs(z - PATH_Z) < 2.0) { z = PATH_Z + 2.0; continue; }
@@ -268,8 +272,12 @@ export function build(app){
     const v = R() < 0.24 ? bike(['#2f2f2f', '#f2c230', '#3f7cc8', '#f2c230'][k % 4], true) : scooter(scooterCols[k % scooterCols.length]);
     v.position.set(sx(rr(1.05, 1.4), z), GROUND_Y + 0.006, z);   // 停车带铺装顶面比 GROUND_Y 高 6 mm，车轮贴在它上面
     v.rotation.y = Math.PI / 2 + rr(-0.22, 0.22);
-    world.add(v); k++; parked.push(z);
+    world.add(v); k++; parked.push(z); vehicles.push(v);
   }
+  // 八十来辆车原来每辆一两个网格（车身、车灯），加上阴影 pass 每帧两百多次绘制调用。
+  // 合批成按 30 m 一格的网格（每格车身一个、车灯一个）：样子不变，全景少了将近两百次；
+  // 格子不分太大，漫游、近景时画面外的格子照样被剔除，多画的三角形很少
+  staticBatch(world, vehicles, { cell: 30 });
 
   /* ---------- 人：树下拍花的、在花下站着的、路上走的、骑车的 ---------- */
   // 站在绿地上的人都放在草地顶面（0.16）上；拍照的人朝着对面摆姿势的人，摆姿势的人大致朝着镜头
