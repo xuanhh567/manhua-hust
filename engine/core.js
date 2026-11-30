@@ -6,6 +6,7 @@ import { createPost, pickFx, FX_LEVELS } from './post.js';
 import { createParticles } from './particles.js';
 import { createNav } from './nav.js';
 import { createUI, showStills } from './ui.js';
+import { getArtStyle, onArtStyle } from './artstyle.js';
 import { getLeafStyle, onLeafStyle, setLeafStyle } from './leafstyle.js';
 
 // def: { title, coords, groundY, home, spots, roam, roamPeriod, roamFov, particles, build(app), fog? }
@@ -165,6 +166,7 @@ export function createApp(def){
     for (const f of hooks.quality) f(o, p);
   }
   quality.onChange = applyLevel;
+  onArtStyle((s) => quality.setStyle(s), { now: false });   // 在 post 的订阅之后：先换好画风，再按它的档位改尺寸
   if (shadowEvery !== 1){ renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = true; }
 
   const clock = new THREE.Clock();
@@ -193,6 +195,7 @@ export function createApp(def){
     for (const f of hooks.frame) f(camera);
     // 全景时整片天空都是光源，光束压到 40%；机位和漫游时全开
     postOpts.raysMul = 0.4 + 0.6 * fogMix;
+    postOpts.overview = 1 - fogMix;
     post.render(scene, camera, cur, postOpts);
     if (first){ first = false; msg.hidden = true; }
     requestAnimationFrame(frame);
@@ -255,8 +258,13 @@ function createQuality(fx0, mode){
 
   let ema = 0, raw = 0, vs = 0, last = 0, act = 0, hold = 2500, slow = 0, fast = 0, upAt = -1e9, longRun = 0;
   let verify = null, probeAt = 0, failN = 0, capN = 0, capLock = false, dprOK = false;
-  const ban = new Array(S.length).fill(0), banN = new Array(S.length).fill(0), good = new Array(S.length).fill(false);
-  const block = new Array(S.length + 1).fill(0), wait = new Array(S.length + 1).fill(0), hist = [];
+  let ban = new Array(S.length).fill(0), banN = ban.slice(), good = new Array(S.length).fill(false);
+  let block = new Array(S.length + 1).fill(0), wait = block.slice();
+  const hist = [], applied0 = applied;
+  // 画风的像素开销差很多（水墨、水彩约是三渲二的两倍），瓶颈也可能换地方：用上的步骤、停用和退避按画风各记一份，
+  // 切回三渲二马上回到切走前的画质，不会带着水墨降下来的分辨率
+  let sid = getArtStyle();
+  const saved = {};
   function set(next, why){
     const p = cfg; applied = next; cfg = conf(applied);
     hist.push({ t: Math.round(act), level: applied.length, why, frameMs: +raw.toFixed(1) });
@@ -276,6 +284,18 @@ function createQuality(fx0, mode){
   const api = {
     start: cfg,
     onChange: null,   // f(新画质, 旧画质)，core 接上
+    setStyle(id){
+      if (fixed || id === sid) return;
+      saved[sid] = { applied: verify ? verify.base : applied, ban, banN, good, block, wait, upAt, probeAt, failN, capN, dprOK };   // 还没验证完的那一步不算
+      // 第一次用的画风：从三渲二切来就从它现在的画质起步（三渲二都要降，画风更要降），停用和退避清空
+      const from = sid === 'toon' ? saved[sid].applied : applied0;
+      const s = saved[id] || { applied: from.slice(), ban: ban.map(() => 0), banN: ban.map(() => 0), good: good.slice(), block: block.map(() => 0), wait: wait.map(() => 0),
+        upAt: -1e9, probeAt: 0, failN: 0, capN: 0, dprOK };
+      sid = id; verify = null;
+      ({ ban, banN, good, block, wait, upAt, probeAt, failN, capN, dprOK } = s);
+      set(s.applied, 'style');
+      hold = act + 2500; longRun = 0;   // 避开编译着色器的那几帧
+    },
     tick(t){
       if (fixed || !(t > 0)) return;
       const dt = last ? t - last : 0; last = t;

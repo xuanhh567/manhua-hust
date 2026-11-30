@@ -1,5 +1,6 @@
 // 天空渐变、太阳光晕、星星，以及场景后方的云
 import { THREE, C, rr, R, tmp } from './ctx.js';
+import { onArtStyle, styleDef } from './artstyle.js';
 
 // opts：{ dpr }，星星按像素定大小
 export function createSky(scene, opts = {}){
@@ -77,6 +78,8 @@ export function createSky(scene, opts = {}){
     g.position.set(rr(-90, 90), rr(30, 42), rr(-120, -50)); g.userData.v = rr(0.6, 1.3);
     scene.add(g); clouds.push(g);
   }
+  // 有的画风（水墨、水彩）自己画天，三渲二的实心云摆上去像贴纸：画风定义里写 noClouds 就藏起来
+  onArtStyle((s) => { const hide = !!styleDef(s)?.noClouds; for (const c of clouds) c.visible = !hide; });
   const WHITE = C('#ffffff'), NIGHT_CLOUD = C('#7d88b4');
 
   return {

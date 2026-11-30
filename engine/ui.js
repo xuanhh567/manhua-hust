@@ -2,6 +2,7 @@
 import { THREE } from './ctx.js';
 import { SEASON, TOD, state, markDirty } from './season.js';
 import { onLeafStyle, toggleLeafStyle, LEAF_STYLE_LABEL } from './leafstyle.js';
+import { cycleArtStyle, onArtStyle, onArtStyleFail, ART_STYLES, ART_STYLE_LABEL } from './artstyle.js';
 
 const $ = (id) => document.getElementById(id);
 const STILL_OF = { spring: 'spring-day', summer: 'summer-day', autumn: 'autumn-dusk', winter: 'winter-night' };
@@ -16,6 +17,7 @@ export function showStills(def){
   $('tod-group').hidden = true; $('roam').hidden = true; $('readout').hidden = true;
   if ($('free')) $('free').hidden = true;
   if ($('leafstyle')) $('leafstyle').hidden = true;
+  if ($('artstyle')) $('artstyle').hidden = true;
   const hint = $('hint');
   hint.textContent = '这里打不开 3D，显示的是渲染好的画面 · 用 Chrome 打开可以拖动和漫游';
   hint.classList.add('show');
@@ -262,12 +264,40 @@ export function createUI(app, nav, def){
   }
   leafBtn?.addEventListener('click', switchLeaf);
 
+  // ---- 画风（engine/artstyle.js）：按钮上写的是当前画风，点一下或按 P 换下一种，Shift+P 换上一种 ----
+  const artBtn = $('artstyle'), dock = document.querySelector('.dock');
+  const subEl = document.querySelector('.title p'), subText = subEl?.textContent || '';
+  onArtStyle((s) => {
+    if (subEl) subEl.textContent = subText.replace('三渲二', ART_STYLE_LABEL[s]);
+    if (!artBtn) return;
+    artBtn.hidden = ART_STYLES.length < 2;
+    const next = ART_STYLES[(ART_STYLES.indexOf(s) + 1) % ART_STYLES.length];
+    artBtn.textContent = ART_STYLE_LABEL[s];
+    artBtn.setAttribute('aria-label', `画风：${ART_STYLE_LABEL[s]}，点一下换成${ART_STYLE_LABEL[next]}`);
+  });
+  onArtStyleFail((id) => {
+    if (artBtn) artBtn.hidden = ART_STYLES.length < 2;
+    showToast(`这台设备画不了${ART_STYLE_LABEL[id]}，换回三渲二`);
+  });
+  function switchArt(dir){
+    if (ART_STYLES.length < 2) return;
+    const s = cycleArtStyle(dir);
+    showToast(`画风：${ART_STYLE_LABEL[s]} · P 键切换`);
+  }
+  artBtn?.addEventListener('click', () => switchArt(1));
+  // 手机上 dock 一行已经放满，按钮挪到右上角（读数在手机上本来就搬到了下面，右上角空着）
+  const placeArt = () => { if (artBtn) (phone.matches ? document.body : dock).append(artBtn); };
+  placeArt();
+  phone.addEventListener?.('change', placeArt);
+
   addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const t = e.target;
     if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
     if (e.key === 'h' || e.key === 'H'){ toggleClean(); return; }
     if ((e.key === 'l' || e.key === 'L') && !e.repeat){ switchLeaf(); return; }
+    // 画风（engine/artstyle.js）：P 轮换，Shift+P 倒着轮换（自由视角里 Shift 是跑，不算）
+    if ((e.key === 'p' || e.key === 'P') && !e.repeat){ switchArt(e.shiftKey && state.mode !== 'free' ? -1 : 1); return; }
     if (e.key === 'Escape'){
       // 纯净模式下先恢复界面，再按一次才回全景
       if (document.body.classList.contains('clean')){ toggleClean(); return; }

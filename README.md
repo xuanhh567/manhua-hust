@@ -37,6 +37,7 @@
 - 点数字进入机位：镜头飞到对应位置，旁边给出拍摄建议
 - 漫游：镜头沿路走一遍，适合录屏
 - 自由：在场景里走动和环顾。电脑上 WASD 或方向键走、拖动转视角（点一下画面可锁定鼠标）、Shift 加速、E/空格升、Q/C 降、滚轮变焦；手机上左下摇杆走、拖动画面转视角、双指变焦，右侧按钮升降；Esc 回全景
+- 画风：三渲二、水墨、水彩轮换（电脑上点底部按钮或按 P，手机上点右上角）；网址加 `?style=ink` 或 `?style=watercolor` 直接打开指定画风
 - Esc：回到全景
 
 ## 目录
@@ -48,6 +49,7 @@ engine/              通用引擎
   season.js          四季和时段
   sky.js             天空和云
   post.js            后处理：墨线描边、丁达尔光束、辉光（网址加 ?fx=high|low|off 切质量）
+  artstyle.js        画风开关；styles/ 里每个画风一个文件（水墨 ink、水彩 watercolor），写法见 styles/README.md
   particles.js       飘落的叶子、花瓣、雪、萤火虫
   leaf.js            叶形几何
   ginkgo.js          银杏树冠远近渐变；满地落叶（立体叶片 + 路面落叶层 addLeafLitter）

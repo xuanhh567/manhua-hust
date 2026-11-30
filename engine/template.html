@@ -92,10 +92,13 @@ button:focus-visible{outline:3px solid #3b7bd6;outline-offset:2px}
 
 #still{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
 /* 纯净模式（录屏用）：H 键或长按画面切换，只留画面和短暂的提示 */
-.clean .title,.clean .readout,.clean .dock,.clean .hint,.clean #pins,.clean .card{display:none!important}
+.clean #artstyle,.clean .title,.clean .readout,.clean .dock,.clean .hint,.clean #pins,.clean .card{display:none!important}
 .toast{position:fixed;z-index:4;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 70px);margin:0;font-size:13px;font-weight:700;color:var(--ink);background:var(--paper);border:2px solid var(--ink);border-radius:999px;box-shadow:2px 2px 0 var(--ink);padding:5px 14px;pointer-events:none;white-space:nowrap}
 .msg{position:fixed;inset:0;display:grid;place-items:center;font-family:var(--font-display);font-size:22px;color:var(--ink);pointer-events:none;padding-inline:16px;text-align:center}
 
+/* 画风按钮：桌面在 dock 里；手机 dock 放不下，ui.js 把它挪到 body 下，钉在右上角 */
+body>#artstyle{position:fixed;z-index:2;top:calc(env(safe-area-inset-top,0px) + 18px);right:calc(env(safe-area-inset-right,0px) + 16px)}
+#still:not([hidden])~#artstyle{display:none}
 @media (max-width:640px){
   .title h1{font-size:24px}
   .readout{top:auto;right:auto;left:calc(env(safe-area-inset-left,0px) + 16px);bottom:calc(env(safe-area-inset-bottom,0px) + 74px);font-size:11px}
@@ -123,6 +126,16 @@ button:focus-visible{outline:3px solid #3b7bd6;outline-offset:2px}
 }
 /* dock 又多了「团团/叶片」：420 宽以下按钮间距和左右留白再收一点，390、375、360 宽一行都放得下（按钮里的字不折行） */
 .dock .seg button,.dock .solo{white-space:nowrap}
+/* 画风按钮的字数会变（三渲二 / 水墨）：留够宽度，换画风时 dock 不跳；窄窗口和横屏手机收窄间距，保持一行 */
+.dock #artstyle{min-width:75px;box-sizing:border-box}
+@media (min-width:641px) and (max-width:800px){
+  .dock{gap:6px;flex-wrap:nowrap}
+  .dock .seg button,.dock .solo{font-size:14px;padding:8px 7px}
+  .dock #artstyle{min-width:60px}
+}
+/* 横屏手机：卡片不伸到 dock 上，画风按钮点得到 */
+@media (min-width:641px) and (max-height:480px){.card{max-height:calc(100% - 92px - 74px);overflow:auto;box-sizing:border-box}}
+@media (max-width:340px){.title{max-width:calc(100% - 110px);box-sizing:border-box}}
 @media (max-width:420px){
   .dock{gap:3px}
   .dock .seg button,.dock .solo{padding:7px 4px}
@@ -182,6 +195,7 @@ button:focus-visible{outline:3px solid #3b7bd6;outline-offset:2px}
   <button type="button" class="solo" id="roam" aria-pressed="false">漫游</button>
   <button type="button" class="solo" id="free" aria-pressed="false">自由</button>
   <button type="button" class="solo" id="leafstyle" title="树叶形状：团团 / 叶片（L 键切换）">团团</button>
+  <button type="button" class="solo" id="artstyle" title="画风（P 键轮换）">三渲二</button>
 </nav>
 
 <div class="msg" id="msg">正在搭场景…</div>

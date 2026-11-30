@@ -10,6 +10,7 @@
 //     暗角和颗粒仍在 sRGB 编码之后。放在墨线之后的话，墨线会被整片光盖成橙色、发灰，三渲二的线条就软了。
 //   叠加用滤色（screen）：1-(1-底)(1-光)，亮处不会冲成死白。
 import { THREE, C } from './ctx.js';
+import { ART_STYLES, getArtStyle, onArtStyle, styleDef, dropArtStyle } from './artstyle.js';
 
 // 光效质量档。div 是光效贴图相对画布的缩小倍数，taps 是光束每遍的采样数
 export const FX_LEVELS = {
@@ -90,6 +91,13 @@ export function createPost(renderer, DPR, fx){
         col.rgb = 1.0 - (1.0 - col.rgb) * (1.0 - glow);
         // 强光处墨线被吃掉一部分（最多 55%），逆光的树冠和窗户轮廓发亮
         edge *= 1.0 - min(max(glow.r, max(glow.g, glow.b)) * 1.2, 0.55);
+        #ifdef STYLED
+        // 画布最外两圈采样出界，二阶差分会多出一条假墨线，画风会把它放大成黑边，这里归零
+        vec2 eb = min(vUv, 1.0 - vUv) / texel; edge *= smoothstep(thick + 0.5, thick + 1.5, min(eb.x, eb.y));
+        // 画风模式：不压墨线、不加暗角颗粒，rgb 写 sRGB 显示值，a 写墨线强度，交给画风 pass 自己画（engine/styles/README.md）
+        gl_FragColor = vec4(sRGBTransferOETF(vec4(clamp(col.rgb, 0.0, 1.0), 1.0)).rgb, edge * 0.92);
+        return;
+        #endif
         vec3 lineCol = mix(col.rgb * 0.28, ink * mix(1.0, 0.55, night), 0.55);
         col.rgb = mix(col.rgb, lineCol, edge * 0.92);
         gl_FragColor = vec4(col.rgb, 1.0);
@@ -186,6 +194,123 @@ export function createPost(renderer, DPR, fx){
   });
   const gaussH = gaussMat(1, 0), gaussV = gaussMat(0, 1);
 
+  /* ---------- 画风（engine/artstyle.js、engine/styles/） ---------- */
+  // 三渲二以外的画风：墨线 pass 改画到 rtS（rgb = 无墨线的底色，a = 墨线强度），再依次画画风的 pass
+  const STYLE_HEAD = `
+    #include <packing>
+    uniform sampler2D tToon, tPrev, tDepth; uniform vec2 texel, res; uniform float dpr, night, cNear, cFar, fogNear, fogFar, overview; uniform vec3 ink;
+    uniform sampler2D tNoise; uniform mat4 invProj, camWorld;
+    varying vec2 vUv;
+    float viewZ(vec2 uv){ return -perspectiveDepthToViewZ(texture2D(tDepth, uv).x, cNear, cFar); }
+    float isSky(vec2 uv){ return step(0.99999, texture2D(tDepth, uv).x); }
+    float luma(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }
+    float hash12(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+    vec2 hash22(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973)); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.xx + p3.yz) * p3.zy); }
+    float vnoise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+      return texture2D(tNoise, (i + f + 0.5) / 256.0).r; }
+    vec3 viewDir(vec2 uv){ vec4 v = invProj * vec4(uv * 2.0 - 1.0, 1.0, 1.0); return v.xyz / v.w; }
+    vec3 worldDir(vec2 uv){ return normalize(mat3(camWorld) * viewDir(uv)); }
+    vec3 worldPos(vec2 uv){ vec3 v = viewDir(uv); return (camWorld * vec4(v * (viewZ(uv) / -v.z), 1.0)).xyz; }
+    float fbm(vec2 p){ float s = 0.0, a = 0.5; for (int i = 0; i < 4; i++){ s += a * vnoise(p); p = p * 2.03 + 17.1; a *= 0.5; } return s; }
+    vec3 toonLine(vec3 col, float e){
+      vec3 inkS = pow(clamp(ink * mix(1.0, 0.55, night), 0.0, 1.0), vec3(1.0 / 2.2));
+      vec3 lineCol = mix(col * 0.5, inkS, 0.55);
+      return mix(col, lineCol, e);
+    }
+    vec3 toonFinish(vec3 c){
+      vec2 q = vUv - 0.5; c *= 1.0 - dot(q, q) * 0.34;
+      return c + (hash12(floor(gl_FragCoord.xy * 0.5)) - 0.5) * mix(0.014, 0.008, night);
+    }
+  `;
+  // 值噪声的格点表（256×256 随机灰度，双线性插值）：vnoise 一次贴图采样代替四次哈希，画风里噪声用得多，集显上快不少
+  let noiseTex = null;
+  function getNoise(){
+    if (noiseTex) return noiseTex;
+    const a = new Uint8Array(256 * 256); let s = 20261129;
+    for (let i = 0; i < a.length; i++){ s = (Math.imul(s, 1664525) + 1013904223) >>> 0; a[i] = s >>> 24; }
+    noiseTex = new THREE.DataTexture(a, 256, 256, THREE.RedFormat);
+    noiseTex.wrapS = noiseTex.wrapT = THREE.RepeatWrapping; noiseTex.minFilter = noiseTex.magFilter = THREE.LinearFilter;
+    noiseTex.unpackAlignment = 1; noiseTex.needsUpdate = true;
+    return noiseTex;
+  }
+  const rtOpts = { depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false };
+  // 画风的着色器用了 WebGL2 才有的写法（整数取余、dFdx、R8 贴图）：只有 WebGL1 就全部停用，只留三渲二
+  if (!renderer.capabilities.isWebGL2) for (const id of ART_STYLES.slice(1)) dropArtStyle(id);
+  let rtS = null, styleId = getArtStyle(), styleKit = null;
+  const styleKits = {};
+  function buildKit(id){
+    const def = styleDef(id);
+    if (!def) return null;
+    const passes = def.passes.map((p) => ({
+      scale: p.scale || 1, rt: null,
+      mat: pass({
+        uniforms: {
+          tToon: { value: null }, tPrev: { value: null }, tDepth: { value: null }, texel: { value: new THREE.Vector2() }, res: { value: new THREE.Vector2() },
+          dpr: { value: DPR }, night: { value: 0 }, cNear: { value: 0.3 }, cFar: { value: 420 }, fogNear: { value: 110 }, fogFar: { value: 300 },
+          ink: { value: mat.uniforms.ink.value }, tNoise: { value: getNoise() }, overview: { value: 1 },
+          invProj: { value: new THREE.Matrix4() }, camWorld: { value: new THREE.Matrix4() },
+          ...(p.uniforms || {}),
+        },
+        fragmentShader: STYLE_HEAD + p.frag,
+      }),
+    }));
+    return { def, passes, ok: false };
+  }
+  function sizeKit(kit){
+    if (!kit) return;
+    freeKit(kit);
+    kit.passes.forEach((p, i) => {
+      if (i < kit.passes.length - 1) p.rt = new THREE.WebGLRenderTarget(Math.max(1, Math.round(w * p.scale)), Math.max(1, Math.round(h * p.scale)), rtOpts);
+    });
+  }
+  const freeKit = (kit) => kit?.passes.forEach((p) => { if (p.rt){ p.rt.dispose(); p.rt = null; } });
+  function useStyle(id){
+    const old = styleKit;
+    styleId = id;
+    styleKit = id === 'toon' ? null : (styleKits[id] ||= buildKit(id));
+    const want = !!styleKit;
+    if (old !== styleKit) freeKit(old);   // 换走的画风只留材质（切回来不用重编译），中间贴图放掉
+    if (!want && rtS){ rtS.dispose(); rtS = null; }
+    if (!!mat.defines?.STYLED !== want){
+      mat.defines = want ? { STYLED: 1 } : {};
+      mat.needsUpdate = true;
+    }
+    if (want && !rtS) resizeStyle();
+    else if (want) sizeKit(styleKit);
+  }
+  function resizeStyle(){
+    if (rtS){ rtS.dispose(); rtS = null; }
+    if (!styleKit) return;
+    rtS = new THREE.WebGLRenderTarget(w, h, rtOpts);
+    sizeKit(styleKit);
+  }
+  function drawStyle(cur, camera, overview){
+    draw(mat, rtS);
+    let prev = rtS.texture;
+    styleKit.passes.forEach((p, i) => {
+      const su = p.mat.uniforms;
+      su.tToon.value = rtS.texture; su.tPrev.value = prev; su.tDepth.value = rt.depthTexture;
+      const pw = p.rt ? p.rt.width : w, ph = p.rt ? p.rt.height : h;
+      su.res.value.set(pw, ph); su.texel.value.set(1 / pw, 1 / ph); su.dpr.value = DPR * (p.rt ? p.scale : 1);
+      su.night.value = cur.night; su.overview.value = overview;
+      su.invProj.value.copy(camera.projectionMatrixInverse); su.camWorld.value.copy(camera.matrixWorld);
+      su.cNear.value = mat.uniforms.cNear.value; su.cFar.value = mat.uniforms.cFar.value;
+      su.fogNear.value = mat.uniforms.fogNear.value; su.fogFar.value = mat.uniforms.fogFar.value;
+      draw(p.mat, p.rt || null);
+      if (p.rt) prev = p.rt.texture;
+    });
+    // 每种画风第一次画完查一次着色器有没有编译成功；没成功会是整屏黑，停用它并换回三渲二
+    const kit = styleKit;
+    if (kit.ok) return;
+    const gl = renderer.getContext();
+    if (gl.isContextLost()) return;
+    kit.ok = true;
+    const linked = (m) => { const p = renderer.properties.get(m).currentProgram?.program; return !p || gl.getProgramParameter(p, gl.LINK_STATUS) !== false; };
+    if (linked(mat) && kit.passes.every((p) => linked(p.mat))) return;
+    dropArtStyle(styleId);
+    draw(mat, null);
+  }
+
   const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
   quad.frustumCulled = false;
   scene.add(quad);
@@ -216,6 +341,7 @@ export function createPost(renderer, DPR, fx){
     su.tColor.value = rt.texture; su.tDepth.value = rt.depthTexture; su.texel.value.set(1 / w, 1 / h);
     brightMat.uniforms.tColor.value = rt.texture; brightMat.uniforms.texel.value.set(1 / w, 1 / h);
     resizeLow();
+    resizeStyle();
   }
   function resizeLow(){
     const lw = Math.max(1, Math.ceil(w / fx.div)), lh = Math.max(1, Math.ceil(h / fx.div));
@@ -228,6 +354,8 @@ export function createPost(renderer, DPR, fx){
     ray1.uniforms.aspect.value = ray2.uniforms.aspect.value = w / h;
   }
   resize();
+  useStyle(styleId);
+  onArtStyle(useStyle, { now: false });
 
   // 可调参数（主会话看截图调）：
   //   rayGain 光束总强度，rayLen 光束拉伸上限（画面高为 1），sunK 光源随夹角收窄的速度，brK 亮像素当光源的份量，
@@ -253,7 +381,7 @@ export function createPost(renderer, DPR, fx){
       if (fx.taps !== taps) makeRays();
       resizeLow();
     },
-    // opts：可选 { raysMul }，光束强度再乘一个系数（core 在全景时压低，免得整片天空的光把箱庭糊掉）
+    // opts：可选 { raysMul, overview }，raysMul 光束强度再乘一个系数（core 在全景时压低，免得整片天空的光把箱庭糊掉），overview 1 全景、0 机位（画风用）
     render(world, camera, cur, opts){
       const u = mat.uniforms;
       u.cNear.value = camera.near; u.cFar.value = camera.far;
@@ -304,7 +432,8 @@ export function createPost(renderer, DPR, fx){
       }
       u.bloomK.value = bk > 0.003 ? bk : 0;
 
-      draw(mat, null);
+      if (styleKit) drawStyle(cur, camera, opts?.overview ?? 1); else draw(mat, null);
     },
+    style: () => styleId,
   };
 }
