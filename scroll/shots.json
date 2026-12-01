@@ -1,0 +1,7 @@
+[
+{"name": "spring", "scene": "west12-magnolia", "season": "spring", "tod": "day", "w": 3600, "h": 1400, "at": [-5, 9, -12], "yaw": 68, "pitch": 26, "mpp": 0.03, "cut": [[3, 16, -70, 14, -0.3, 30], [-2, 20, -70, 14, 2.5, 30]], "grow": [[-15.5, -1.9, -50, 14.5, 1.28, -8.5, 11]]},
+{"name": "summer", "scene": "pavilion", "season": "summer", "tod": "day", "w": 3700, "h": 1400, "at": [-12, 9.5, 3], "yaw": 205, "pitch": 26, "mpp": 0.031, "grow": [[1.5, 11.5, 4.5, 14.5, 1.75]]},
+{"name": "autumn", "scene": "ginkgo-alley", "season": "autumn", "tod": "dusk", "w": 3500, "h": 1400, "at": [-2, 11, 4], "yaw": 64, "pitch": 26, "mpp": 0.033, "cut": [[7.6, 60, -110, 94, -0.5, 30]], "cutI": [[6.4, 60, -110, 94, 1.6, 30]]},
+{"name": "winter", "scene": "forest-road", "season": "winter", "tod": "day", "w": 3500, "h": 1400, "at": [-2, 10, 2], "yaw": -64, "pitch": 26, "mpp": 0.033},
+{"name": "night", "scene": "east-rain-night", "season": "autumn", "tod": "night", "w": 3500, "h": 1400, "at": [0, 4.4, 5], "yaw": -22, "pitch": 26, "mpp": 0.0235, "cutI": [[-31, 26, 12.5, 40, -0.3, 30]]}
+]

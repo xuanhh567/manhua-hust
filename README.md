@@ -37,7 +37,11 @@
 - 点数字进入机位：镜头飞到对应位置，旁边给出拍摄建议
 - 漫游：镜头沿路走一遍，适合录屏
 - 自由：在场景里走动和环顾。电脑上 WASD 或方向键走、拖动转视角（点一下画面可锁定鼠标）、Shift 加速、E/空格升、Q/C 降、滚轮变焦；手机上左下摇杆走、拖动画面转视角、双指变焦，右侧按钮升降；Esc 回全景
-- 画风：三渲二、水墨、水彩轮换（电脑上点底部按钮或按 P，手机上点右上角）；网址加 `?style=ink` 或 `?style=watercolor` 直接打开指定画风
+- 画风：三渲二、水墨、水彩、青绿轮换（电脑上点底部按钮或按 P，手机上点右上角），切换时一滴墨洇开成新画风；网址加 `?style=ink`、`?style=watercolor` 或 `?style=qinglv` 直接打开指定画风
+- 玩法（底部「玩法」按钮，手机在画风按钮下面）
+  - 作画（B）：眼前这一幕从白纸起稿、铺色、点睛、落款，约 14 秒画完再活过来；网址加 `?play=painting` 直达
+  - 四时同框（T）：同一机位的四季、一日或十二个时刻拼在一张画里，可以拖动接缝、点开某一片、存图；网址加 `?play=foursee` 直达
+- 长卷：`scroll.html` 是一幅从右往左展开的青绿手卷「华科四时」，五个场景连成一卷，点景物进对应的 3D 场景
 - Esc：回到全景
 
 ## 目录
@@ -49,7 +53,8 @@ engine/              通用引擎
   season.js          四季和时段
   sky.js             天空和云
   post.js            后处理：墨线描边、丁达尔光束、辉光（网址加 ?fx=high|low|off 切质量）
-  artstyle.js        画风开关；styles/ 里每个画风一个文件（水墨 ink、水彩 watercolor），写法见 styles/README.md
+  artstyle.js        画风开关；styles/ 里每个画风一个文件（水墨 ink、水彩 watercolor、青绿 qinglv），写法见 styles/README.md
+  extras/            玩法：作画 painting、四时同框 foursee
   particles.js       飘落的叶子、花瓣、雪、萤火虫
   leaf.js            叶形几何
   ginkgo.js          银杏树冠远近渐变；满地落叶（立体叶片 + 路面落叶层 addLeafLitter）

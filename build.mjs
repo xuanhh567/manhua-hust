@@ -1,8 +1,9 @@
 // 构建：scenes/<id>/main.js + three.js 打包成一个 IIFE，内联进 engine/template.html
 //   docs/<id>.html        可双击打开的离线单文件，也是 GitHub Pages 页面
 //   docs/index.html       主页：真实华科的漫画地图，场景图钉（map/page.mjs）
+//   docs/scroll.html      长卷「华科四时」（scroll/page.mjs）
 //   dist/<id>.artifact.html  去掉文档外壳的版本（发布成 Claude Artifact 用）
-// 用法：node build.mjs [场景 id ...]，不带参数时构建全部场景和主页；node build.mjs --index 只重建主页
+// 用法：node build.mjs [场景 id ...]，不带参数时构建全部场景、主页和长卷；node build.mjs --index 只重建主页，--scroll 只重建长卷
 import { build } from 'esbuild';
 import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from 'node:fs';
 
@@ -57,4 +58,11 @@ if (!only.length || only.includes('--index')){
   const page = await renderMapPage({ root: '.' });
   writeFileSync('docs/index.html', page);
   console.log(`写出 docs/index.html ${(page.length / 1024).toFixed(0)} KB`);
+}
+// 长卷「华科四时」（scroll/page.mjs）：底图是 tools/scroll-shoot.mjs 截、tools/scroll-paint.py 画好的切片，这里只拼页面
+if ((!only.length || only.includes('--scroll')) && existsSync('scroll/img/meta.json')){
+  const { renderScrollPage } = await import('./scroll/page.mjs');
+  const page = await renderScrollPage({ root: '.' });
+  writeFileSync('docs/scroll.html', page);
+  console.log(`写出 docs/scroll.html ${(page.length / 1024).toFixed(0)} KB`);
 }

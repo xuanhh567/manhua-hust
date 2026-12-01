@@ -18,6 +18,7 @@ export function showStills(def){
   if ($('free')) $('free').hidden = true;
   if ($('leafstyle')) $('leafstyle').hidden = true;
   if ($('artstyle')) $('artstyle').hidden = true;
+  if ($('extras')) $('extras').hidden = true;
   const hint = $('hint');
   hint.textContent = '这里打不开 3D，显示的是渲染好的画面 · 用 Chrome 打开可以拖动和漫游';
   hint.classList.add('show');
@@ -329,8 +330,9 @@ export function createUI(app, nav, def){
   const PIN_CX = 20, PIN_CY = 19, PIN_H = 38;   // 圆心在按钮里的位置、按钮高度（和 template 的 .pin 样式对应）
   const pts = def.spots.map(() => ({ x: 0, y: 0, yg: 0, on: false }));
   return {
+    toast: showToast,
     update(){
-      const show = state.mode === 'orbit' && !nav.tween;
+      const show = state.mode === 'orbit' && !nav.tween && !app.extras?.active();
       const hideHint = state.mode === 'free' ? performance.now() > freeHintUntil : (!show || hintSeen);
       if (hintEl.hidden !== hideHint) hintEl.hidden = hideHint;
       if (!show){ pinEls.forEach(el => { el.hidden = true; }); return; }

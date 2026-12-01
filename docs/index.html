@@ -25,6 +25,7 @@ body{margin:0;background:var(--ground);color:var(--ink);font-family:var(--font-b
 .panel{background:var(--paper);border:2px solid var(--ink);border-radius:10px;box-shadow:3px 3px 0 var(--ink)}
 button{font:inherit;color:var(--ink)}
 button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #3b7bd6;outline-offset:2px}
+.solo,a.solo:visited{color:var(--ink)}
 .solo{font-size:14px;font-weight:700;background:var(--paper);border:2px solid var(--ink);border-radius:10px;box-shadow:3px 3px 0 var(--ink);padding:7px 12px;cursor:pointer;line-height:1.15;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:6px}
 .solo:hover{background:var(--gold-soft)}
 .solo.gold,.solo.hot{background:var(--gold)}
@@ -191,6 +192,7 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #3b7b
 </aside>
 
 <div class="ctl">
+  <a class="solo" href="scroll.html">长卷</a>
   <div class="zoom panel"><button type="button" id="zin" aria-label="放大">+</button><button type="button" id="zout" aria-label="缩小">−</button></div>
   <button type="button" class="solo" id="home">回到全校</button>
 </div>

@@ -6,6 +6,7 @@ import { createPost, pickFx, FX_LEVELS } from './post.js';
 import { createParticles } from './particles.js';
 import { createNav } from './nav.js';
 import { createUI, showStills } from './ui.js';
+import { createExtras } from './extras/index.js';
 import { getArtStyle, onArtStyle } from './artstyle.js';
 import { getLeafStyle, onLeafStyle, setLeafStyle } from './leafstyle.js';
 
@@ -54,7 +55,7 @@ export function createApp(def){
   sun.shadow.bias = -0.0012; sun.shadow.normalBias = 0.08;
   scene.add(sun, sun.target);
 
-  const hooks = { apply: [], update: [], frame: [], quality: [] };
+  const hooks = { apply: [], update: [], frame: [], quality: [], ready: [] };
   const app = {
     THREE, scene, world, camera, renderer, def, sun, hemi,
     groundY: def.groundY ?? 0,
@@ -64,6 +65,7 @@ export function createApp(def){
     // f(新档, 旧档)：运行时换画质档之后调（档：{ dpr, bloom, taps, shadow, shadowEvery }）。自己按分辨率建贴图的模块（比如水面倒影）
     //   可以跟着 dpr 缩放；当前档随时可以读 app.dpr()
     onQuality(f){ hooks.quality.push(f); },
+    onReady(f){ hooks.ready.push(f); },     // f()：第一帧画完之后
     dpr(){ return renderer.getPixelRatio(); },
     // 树叶形状开关（'lump' 团团 | 'leaf' 叶片），和直接 import engine/leafstyle.js 是同一份：
     //   app.leafStyle.get()、app.leafStyle.on(cb) 注册时先回调一次当前值、app.leafStyle.set(s)
@@ -95,6 +97,7 @@ export function createApp(def){
   const post = createPost(renderer, DPR, { ...fx0, bloom: L0.bloom, taps: L0.taps });
   app.post = post;   // 场景可以读 post.fx、改 post.tune
   const nav = createNav(app, def);
+  app.nav = nav;
   const ui = createUI(app, nav, def);
 
   addEventListener('resize', () => {
@@ -173,10 +176,26 @@ export function createApp(def){
   const postOpts = { raysMul: 1 };
   let T = 0, first = true;
   function frame(now){
-    quality.tick(now);
+    if (!app.director) quality.tick(now);
     // 阴影隔帧更新（低档）：只有太阳和会动的东西影响阴影贴图，镜头动不影响，隔一帧更新看不出来
     if (shadowEvery > 1 && ++frameNo % shadowEvery === 0) renderer.shadowMap.needsUpdate = true;
     const dt = Math.min(clock.getDelta(), 0.05); T += dt;
+    app.stepWorld(dt);
+    if (!app.frozen){
+      particles.update(dt, T);
+      for (const f of hooks.update) f(dt, T);
+      nav.update(dt, T);
+    }
+    ui.update();
+    sky.update(app.frozen ? 0 : dt, camera);
+    app.stepCamera();
+    // 玩法接管画面（engine/extras/ 里的作画、四时同框）：director 自己决定画几遍、怎么合成
+    if (app.director) app.director(dt, T); else app.draw();
+    if (first){ first = false; msg.hidden = true; for (const f of hooks.ready) f(); }
+    requestAnimationFrame(frame);
+  }
+  // 季节、时段、光照、天空、材质走一步（不含动画和镜头）。flags.snapNext = true 后调一次就直接跳到目标季节
+  app.stepWorld = (dt) => {
     stepSeason(dt, reduceMotion);
     stepShadow();
     sun.color.copy(cur.sun); sun.intensity = cur.sunI;
@@ -187,19 +206,19 @@ export function createApp(def){
     const dirty = flags.dirty > 0;
     for (const f of hooks.apply) f(cur, dirty);
     if (dirty) flags.dirty--;
-    particles.update(dt, T);
-    for (const f of hooks.update) f(dt, T);
-    nav.update(dt, T);
-    ui.update();
-    sky.update(dt, camera);
-    for (const f of hooks.frame) f(camera);
+  };
+  // 动画往前推一步（飘落物、场景动画、天空），不含季节和镜头。玩法快进用；定格后重画场景前调 advance(0)，有的场景在这里摆阴影相机
+  app.advance = (dt) => { T += dt; particles.update(dt, T); for (const f of hooks.update) f(dt, T); sky.update(dt, camera); };
+  app.stepCamera = () => { for (const f of hooks.frame) f(camera); };
+  // 画一帧。opts.target：画到贴图（见 post.render）
+  app.draw = (opts) => {
     // 全景时整片天空都是光源，光束压到 40%；机位和漫游时全开
     postOpts.raysMul = 0.4 + 0.6 * fogMix;
     postOpts.overview = 1 - fogMix;
+    postOpts.target = opts?.target || null;
     post.render(scene, camera, cur, postOpts);
-    if (first){ first = false; msg.hidden = true; }
-    requestAnimationFrame(frame);
-  }
+  };
+  app.extras = createExtras(app, ui);
   requestAnimationFrame(frame);
   return app;
 }

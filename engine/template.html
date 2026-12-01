@@ -97,6 +97,19 @@ button:focus-visible{outline:3px solid #3b7bd6;outline-offset:2px}
 .msg{position:fixed;inset:0;display:grid;place-items:center;font-family:var(--font-display);font-size:22px;color:var(--ink);pointer-events:none;padding-inline:16px;text-align:center}
 
 /* 画风按钮：桌面在 dock 里；手机 dock 放不下，ui.js 把它挪到 body 下，钉在右上角 */
+body>#extras{position:fixed;z-index:2;top:calc(env(safe-area-inset-top,0px) + 56px);right:calc(env(safe-area-inset-right,0px) + 16px)}
+#still:not([hidden])~.dock #extras{display:none}
+.clean #extras,.clean #extras-menu,.clean #play-bar{display:none!important}
+.dock #extras{min-width:58px;box-sizing:border-box}
+.extras-menu{position:fixed;z-index:5;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 66px);width:min(340px,calc(100% - 32px));box-sizing:border-box;padding:6px;display:flex;flex-direction:column;gap:2px}
+.extras-menu button{display:grid;grid-template-columns:1fr auto;gap:2px 10px;text-align:left;font:inherit;color:var(--ink);background:transparent;border:0;border-radius:6px;padding:9px 10px;cursor:pointer}
+.extras-menu button:hover{background:var(--gold-soft)}
+.extras-menu b{font-family:var(--font-display);font-weight:400;font-size:18px;letter-spacing:.04em}
+.extras-menu kbd{font-family:var(--font-data);font-size:12px;border:1.5px solid var(--ink);border-radius:5px;padding:1px 6px;align-self:center}
+.extras-menu span{grid-column:1/-1;font-size:13px;line-height:1.45;color:var(--muted)}
+/* 玩法进行中：收起季节、时段、机位这些，只留「结束」和玩法自己的操作条 */
+.playing #pins,.playing .card,.playing .hint,.playing .dock>:not(#extras){display:none!important}
+.play-bar{position:fixed;z-index:2;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 66px);display:flex;flex-wrap:wrap;justify-content:center;gap:8px;max-width:calc(100% - 32px)}
 body>#artstyle{position:fixed;z-index:2;top:calc(env(safe-area-inset-top,0px) + 18px);right:calc(env(safe-area-inset-right,0px) + 16px)}
 #still:not([hidden])~#artstyle{display:none}
 @media (max-width:640px){
@@ -132,6 +145,7 @@ body>#artstyle{position:fixed;z-index:2;top:calc(env(safe-area-inset-top,0px) + 
   .dock{gap:6px;flex-wrap:nowrap}
   .dock .seg button,.dock .solo{font-size:14px;padding:8px 7px}
   .dock #artstyle{min-width:60px}
+  .dock #extras{min-width:46px}
 }
 /* 横屏手机：卡片不伸到 dock 上，画风按钮点得到 */
 @media (min-width:641px) and (max-height:480px){.card{max-height:calc(100% - 92px - 74px);overflow:auto;box-sizing:border-box}}
@@ -196,7 +210,10 @@ body>#artstyle{position:fixed;z-index:2;top:calc(env(safe-area-inset-top,0px) + 
   <button type="button" class="solo" id="free" aria-pressed="false">自由</button>
   <button type="button" class="solo" id="leafstyle" title="树叶形状：团团 / 叶片（L 键切换）">团团</button>
   <button type="button" class="solo" id="artstyle" title="画风（P 键轮换）">三渲二</button>
+  <button type="button" class="solo" id="extras" aria-haspopup="menu" aria-expanded="false" aria-controls="extras-menu" title="玩法">玩法</button>
 </nav>
+<div class="extras-menu panel" id="extras-menu" role="menu" aria-label="玩法" hidden></div>
+<div class="play-bar" id="play-bar" role="group" aria-label="玩法控制" hidden></div>
 
 <div class="msg" id="msg">正在搭场景…</div>
 
