@@ -176,6 +176,7 @@ export function createApp(def){
   const postOpts = { raysMul: 1 };
   let T = 0, first = true;
   function frame(now){
+    requestAnimationFrame(frame);     // 先排下一帧：这一帧哪里出错也不会让画面就此停住
     if (!app.director) quality.tick(now);
     // 阴影隔帧更新（低档）：只有太阳和会动的东西影响阴影贴图，镜头动不影响，隔一帧更新看不出来
     if (shadowEvery > 1 && ++frameNo % shadowEvery === 0) renderer.shadowMap.needsUpdate = true;
@@ -190,9 +191,17 @@ export function createApp(def){
     sky.update(app.frozen ? 0 : dt, camera);
     app.stepCamera();
     // 玩法接管画面（engine/extras/ 里的作画、四时同框）：director 自己决定画几遍、怎么合成
-    if (app.director) app.director(dt, T); else app.draw();
+    if (app.director){
+      try { app.director(dt, T); }
+      catch (e){
+        // 玩法出错：收掉玩法，照常画活的场景
+        console.error(e);
+        try { app.extras?.stop(); } catch (e2){ console.error(e2); }
+        app.director = null; app.frozen = false;
+        app.draw();
+      }
+    } else app.draw();
     if (first){ first = false; msg.hidden = true; for (const f of hooks.ready) f(); }
-    requestAnimationFrame(frame);
   }
   // 季节、时段、光照、天空、材质走一步（不含动画和镜头）。flags.snapNext = true 后调一次就直接跳到目标季节
   app.stepWorld = (dt) => {

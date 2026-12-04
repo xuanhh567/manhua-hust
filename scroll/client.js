@@ -33,7 +33,8 @@ function layout(){
 /* ---------- 绢、绫、纸的小贴图 ---------- */
 let pSilk, pStain, pLing, pGold, seeded = 1;
 const sr = () => (seeded = (seeded * 16807) % 2147483647) / 2147483647;
-function tile(w, h, f){ const c = document.createElement('canvas'); c.width = w; c.height = h; f(c.getContext('2d'), w, h); return c; }
+// willReadFrequently：小贴图放在内存里画，不上显卡。显卡进程重启、手机切后台收回显存时，显卡上的画布内容会被清空，这几张只画一次，空了就一直空着
+function tile(w, h, f){ const c = document.createElement('canvas'); c.width = w; c.height = h; f(c.getContext('2d', { willReadFrequently: true }), w, h); return c; }
 let cSilk, cLing, cGold, cStain;
 function makeTiles(){
   seeded = 7;
@@ -330,7 +331,7 @@ function opened(){
   if (moved) return;
   hint(true); hintP = p;
   // 窄屏展开只看得见题签：自己缓缓推到露出半屏青山
-  if (HEAD > V * .8 && p < 2){ const to = clamp(HEAD + GE - V * .24, 0, T - V); if (reduce) p = to; else setTimeout(() => { if (!moved && !auto){ glide(to, 3000); } }, 500); }
+  if (HEAD > V * .8 && p < 2){ const to = clamp(HEAD + GE - V * .24, 0, T - V); if (reduce){ p = to; hintP = p; } else setTimeout(() => { if (!moved && !auto){ glide(to, 3000); } }, 500); }
 }
 let moved = false;
 const touchIt = () => { moved = true; if (auto) setAuto(false); goal = null; tween = null; if (hintP !== null) hintP = p; };
@@ -373,7 +374,8 @@ const up = (e) => {
   if (performance.now() - d.t < 90 && !reduce) vp = clamp(d.v, -7000, 7000);
 };
 addEventListener('pointerup', up); addEventListener('pointercancel', up);
-stage.addEventListener('click', (e) => { const a = e.target.closest('a.poem'); if (!a) return; e.preventDefault(); if (stage.dataset.no) return; enter(a.getAttribute('href')); }, true);
+// 拖完松手带出来的那下 click 不算；键盘回车、读屏软件点的 click（detail 为 0）照常进去
+stage.addEventListener('click', (e) => { const a = e.target.closest('a.poem'); if (!a) return; e.preventDefault(); if (stage.dataset.no && e.detail) return; enter(a.getAttribute('href')); }, true);
 stage.addEventListener('dragstart', (e) => e.preventDefault());
 stage.addEventListener('wheel', (e) => { e.preventDefault(); if (open < 1){ finish(); return; } touchIt(); const u = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? VW : 1, d = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? -e.deltaX : e.deltaY) * u; if (reduce) p += d / k; else vp = clamp(vp + d * 5.2, -6500, 6500); dirty = true; }, { passive: false });
 addEventListener('keydown', (e) => {
@@ -406,11 +408,16 @@ function hover(e){
   if (m !== hov){ hov = m; stage.classList.toggle('hot', !!m); tip.hidden = !m; if (m) tip.textContent = '进入' + m.name; }
   if (m) tip.style.transform = `translate(${Math.min(e.clientX + 16, VW - 150)}px,${Math.min(e.clientY + 20, VH - 46)}px)`;
 }
+let veilT = 0;
 function enter(url){
   try { history.replaceState(null, '', location.pathname.split('/').pop() + location.search + '#p=' + Math.round(p + V / 2)); } catch (x){}      // 回来时还在这儿
   if (reduce){ location.href = url; return; } $('veil').style.opacity = 1; setTimeout(() => { location.href = url; }, 520);
+  // 跳转被取消（点了停止、按了 Esc）就不会有 pageshow：过一会儿还在这页就把幕布揭开。真跳走了这个定时器不会再跑
+  clearTimeout(veilT); veilT = setTimeout(() => { $('veil').style.opacity = 0; }, 5000);
 }
-addEventListener('pageshow', () => { $('veil').style.opacity = 0; });
+addEventListener('pageshow', () => { clearTimeout(veilT); $('veil').style.opacity = 0; });
+// 显卡进程重启、上下文丢了又恢复：画布被清空，整张重画（绢、绫这些小贴图在内存里，不受影响）
+cv.addEventListener('contextrestored', () => { makeTiles(); dirty = true; });
 
 /* ---------- 开始 ---------- */
 layout(); place();

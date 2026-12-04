@@ -291,6 +291,7 @@ export function createPost(renderer, DPR, fx){
     syncKits();
   }
   function drawStyle(kit, cur, camera, overview, target){
+    if (kit.bad){ draw(mat, target); return; }   // 查出来编译失败、还没换回三渲二（见下）
     draw(matS, rtS);
     let prev = rtS.texture;
     kit.passes.forEach((p, i) => {
@@ -312,6 +313,10 @@ export function createPost(renderer, DPR, fx){
     kit.ok = true;
     const linked = (m) => { const p = renderer.properties.get(m).currentProgram?.program; return !p || gl.getProgramParameter(p, gl.LINK_STATUS) !== false; };
     if (linked(matS) && kit.passes.every((p) => linked(p.mat))) return;
+    kit.bad = true;
+    // 玩法画到贴图时查出来的（四时同框正在拍片）：这时换画风会在玩法的拍片流程里面通知它重拍，
+    //   等这一帧画完再换；这一帧和同一帧里后面几张先用三渲二
+    if (target){ draw(mat, target); Promise.resolve().then(() => dropArtStyle(kit.id)); return; }
     const sp = splash;
     dropArtStyle(kit.id);
     if (!sp) draw(mat, target);   // 转场里查出来的：drawSplash 自己收场
@@ -456,8 +461,14 @@ export function createPost(renderer, DPR, fx){
     return compileFor([...ps, ...(styleKit ? [matS] : [])], one)
       .then(() => compileFor([last, getSplashMat()], null)).then(() => one.dispose(), () => one.dispose());
   }
-  // 开页几秒后趁空把转场要用的两份合成材质编译好、真正用一次（画完马上被这一帧盖掉），第一次换画风时墨滴立刻就能出来
-  let warm = 0, warmRT = null;
+  // 鼠标移到「画风」按钮上（或键盘停在它上面）时，趁空把转场要用的两份合成材质编译好、真正用一次（画完马上被这一帧盖掉），
+  //   第一次换画风时墨滴立刻就能出来。不在开页时自动做：一直用三渲二的人不该为用不上的转场卡一下；触屏点下去就换了，预热来不及，不做
+  let warm = 0, warmRT = null, wantWarm = false;
+  const styleBtn = typeof document !== 'undefined' ? document.getElementById('artstyle') : null;
+  if (styleBtn){
+    styleBtn.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') wantWarm = true; });
+    styleBtn.addEventListener('focus', () => { try { if (styleBtn.matches(':focus-visible')) wantWarm = true; } catch (e){} });
+  }
   function prewarm(){
     warm = 1; warmRT = new THREE.WebGLRenderTarget(1, 1, rtOpts);
     const next = () => { warm = 2; };
@@ -732,7 +743,7 @@ export function createPost(renderer, DPR, fx){
         const now = performance.now(), dt = Math.min(now - seen.at, 100); seen.at = now; seen.ms += (dt - seen.ms) * 0.06;   // 平滑的帧时间：慢的机器转场只存一张旧画面
         seen.n++; seen.cur = cur; seen.camera = camera; seen.overview = overview; seen.pos.copy(camera.position);
         seen.vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-        if (seen.n === 180 && !warm && !splash && canSplash()) prewarm();
+        if (wantWarm && seen.n >= 180 && !warm && !splash && canSplash()) prewarm();
       }
     },
     // 把刚渲染的世界按三渲二的底色画到 target（rgb 没有墨线、暗角、颗粒，a 是墨线强度），作画取线稿用。要在 render 之后调

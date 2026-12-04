@@ -7,7 +7,7 @@
 //   画法是从左到右一片盖一片，每片只管自己左边那条缝：缝右边是这一片，缝上是金线，缝左边投一点影子
 // 交互：拖动像一阵风把缝推歪，松手荡回去；点一片就展开成整屏，真的切到那个季节、时段
 import { THREE, reduceMotion } from '../ctx.js';
-import { SEASON, TOD, state, flags } from '../season.js';
+import { SEASON, TOD, state, cur, flags } from '../season.js';
 import { weather, precipOn } from '../rain.js';
 import { onArtStyle, getArtStyle } from '../artstyle.js';
 import { onLeafStyle } from '../leafstyle.js';
@@ -118,6 +118,7 @@ function makeFly(){
         gl_FragColor = vec4(mix(col, col * 0.28 + vec3(0.04, 0.02, 0.02), ink), al * o);
       }`,
     transparent: true, depthTest: false, depthWrite: false,
+    extensions: { derivatives: true },     // fwidth：WebGL1 要开 OES_standard_derivatives
   });
   const pts = new THREE.Points(geo, mat); pts.frustumCulled = false;
   const list = Array.from({ length: FLY }, () => ({ on: false, x: 0, y: 0, vx: 0, vy: 0, r: 0, vr: 0, s: 10, t: 0, life: 1, ph: 0, kind: 0, c: [1, 1, 1] }));
@@ -161,6 +162,12 @@ function create(app, tools){
   function settle(){
     if (hasRain){ weather.wet = weather.rain; app.stepWorld(0); app.stepCamera(); }
     renderer.shadowMap.needsUpdate = true;
+  }
+  // 季节、时段的过渡走完了没有（刚点过季节马上打开时还在半路）
+  function arrived(to){
+    const s = SEASON[to.se], n = TOD[to.td]?.night;
+    if (!s || n === undefined) return true;
+    return Math.abs(cur.cScale - s.cScale) + Math.abs(cur.mScale - s.mScale) + Math.abs(cur.carpet - s.carpet) + Math.abs(cur.snow - s.snow) + Math.abs(cur.night - n) < 0.02;
   }
   function* goBack(){
     yield* go(home);
@@ -264,13 +271,17 @@ function create(app, tools){
       const { o, v } = rows[k], hx = homeX(k);
       const K = drag.on ? 110 : 46, D = drag.on ? 13 : 5.2;
       const far = 0.5 + 0.5 * Math.exp(-Math.abs(hx - drag.px) * 2.2);
-      for (let s = 0; s < sub; s++) for (let j = 0; j < M; j++){
-        const g = (Y[j] - drag.py) / 0.34;
-        const want = drag.on ? drag.dx * far * (0.5 + 0.5 * Math.exp(-g * g)) : 0;
-        const lap = (o[j > 0 ? j - 1 : 1] + o[j < M - 1 ? j + 1 : M - 2] - 2 * o[j]);
-        v[j] += (K * (want - o[j]) + 1500 * lap - D * v[j]) * h;
+      // 每一小步先更新速度、再用这一小步的时长走位置（半隐式欧拉）。位置要是整帧才走一次，分步等于没分，帧率低于约 38 fps 就发散
+      for (let s = 0; s < sub; s++){
+        for (let j = 0; j < M; j++){
+          const g = (Y[j] - drag.py) / 0.34;
+          const want = drag.on ? drag.dx * far * (0.5 + 0.5 * Math.exp(-g * g)) : 0;
+          const lap = (o[j > 0 ? j - 1 : 1] + o[j < M - 1 ? j + 1 : M - 2] - 2 * o[j]);
+          v[j] += (K * (want - o[j]) + 1500 * lap - D * v[j]) * h;
+        }
+        for (let j = 0; j < M; j++) o[j] += v[j] * h;
       }
-      for (let j = 0; j < M; j++) o[j] += v[j] * dt;
+      for (let j = 0; j < M; j++) if (!Number.isFinite(o[j]) || !Number.isFinite(v[j])){ o.fill(0); v.fill(0); break; }
     }
     let moving = false;
     for (let k = 0; k < n; k++){
@@ -443,6 +454,8 @@ function create(app, tools){
     if (first) put(0, OFF_L);
     setLen();
     const order = first ? slices.map((_, k) => k).sort((a, b) => Math.abs(a - c) - Math.abs(b - c) || b - a) : slices.map((_, k) => k);
+    // 眼前这一片不经过 go()：过渡还在半路就先一口气拨到位、快进，和别的片一样（不然「冬」那片拍成半路上的绿树）
+    if (first && !arrived(home)){ at = { se: '', td: '' }; for (const _ of go(home)); }
     if (first){ keepPoses(); shoot(slices[c]); slices[c].th = thumb(slices[c]); app.frozen = true; order.shift(); }
     job = (function* (){
       let t = time + (first ? 0.15 : 0);
@@ -459,14 +472,18 @@ function create(app, tools){
     })();
     syncBar();
   }
+  let running = false;
   function runJob(){
     if (!job) return;
     const t0 = performance.now();
-    while (job && performance.now() - t0 < 11){
-      const r = job.next();
-      if (r.done){ job = null; break; }
-      if (r.value === 'draw') break;
-    }
+    running = true;
+    try {
+      while (job && performance.now() - t0 < 11){
+        const r = job.next();
+        if (r.done){ job = null; break; }
+        if (r.value === 'draw') break;
+      }
+    } finally { running = false; }
   }
   function director(dt, T){
     time += dt; common.time.value = time;
@@ -599,21 +616,38 @@ function create(app, tools){
     let cx = w / 2;
     if (x1 - x0 > mw){ cx = clamp(cx, x0 + mw / 2, x1 - mw / 2); g.fillText(mid, cx, cy); }
   }
+  // 微信、抖音、QQ、微博等应用内置的浏览器：a[download] 不管用（有的还会跳到图片页、把场景顶掉），长按保存只认 data: 地址
+  const inApp = typeof navigator !== 'undefined' && /MicroMessenger|aweme|BytedanceWebview|NewsArticle|Toutiao|Weibo|\bQQ\/|DingTalk|AlipayClient|Lark|Feishu/i.test(navigator.userAgent || '');
   function* await_(cv){
     let done = false, blob = null;
-    cv.toBlob((b) => { blob = b; done = true; }, 'image/png');
+    // 手机上存 JPEG：长按保存要把整张图转成 data: 地址，PNG 太大
+    const jpg = coarse || inApp;
+    cv.toBlob((b) => { blob = b; done = true; }, jpg ? 'image/jpeg' : 'image/png', 0.92);
     while (!done) yield 'draw';
+    cv.width = cv.height = 0;            // 大画布马上放掉
     if (!blob){ toast('这台设备存不了这么大的图'); return; }
     if (blobURL) URL.revokeObjectURL(blobURL);
-    blobURL = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = blobURL; a.download = `漫画华科-${sceneName()}-${MODES[mode]}.png`;
-    document.body.append(a); a.click(); a.remove();
-    // 手机上（尤其是应用内置的浏览器）a[download] 常常没反应：把图摊开，长按保存
+    blobURL = '';
+    if (!inApp){
+      blobURL = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobURL; a.download = `漫画华科-${sceneName()}-${MODES[mode]}.${jpg ? 'jpg' : 'png'}`;
+      document.body.append(a); a.click(); a.remove();
+    }
+    // 手机上 a[download] 常常没反应：把图摊开，长按保存。应用内置浏览器的长按菜单在 App 里重新取图，认不出 blob: 地址，给 data: 地址
     const lb = document.getElementById('lightbox');
-    if (coarse && lb){
+    if ((coarse || inApp) && lb){
+      let url = '', ok = false;
+      try {
+        const fr = new FileReader();
+        fr.onload = () => { url = typeof fr.result === 'string' ? fr.result : ''; ok = true; };
+        fr.onerror = () => { ok = true; };
+        fr.readAsDataURL(blob);
+      } catch (e){ ok = true; }
+      while (!ok) yield 'draw';
+      if (!url && !blobURL) blobURL = URL.createObjectURL(blob);
       const im = document.getElementById('lbImg');
-      im.src = blobURL; im.alt = '四时同框'; document.getElementById('lbNote').textContent = '长按图片保存';
+      im.src = url || blobURL; im.alt = '四时同框'; document.getElementById('lbNote').textContent = '长按图片保存';
       lb.hidden = false;
     } else toast('图存好了');
   }
@@ -700,7 +734,10 @@ function create(app, tools){
     pad.addEventListener('contextmenu', (e) => e.preventDefault());
     document.body.append(pad);
   }
-  function remake(){ if (on && phase === 'run' && opening < 0){ cancelJob(); build(false); } }
+  function remake(){
+    if (running){ Promise.resolve().then(remake); return; }   // 拍片流程里面通知过来的（画风、叶片换了）：等它这一步走完再重拍
+    if (on && phase === 'run' && opening < 0){ cancelJob(); build(false); }
+  }
   // 半途换一件事做：存图画到一半的要先还原分辨率
   function cancelJob(){ const j = job; job = null; j?.return(); }
   const onResize = () => {
@@ -713,7 +750,16 @@ function create(app, tools){
       remake();
     }, 220);
   };
-  const onHash = () => { if (on){ cancelJob(); home = { se: state.season, td: state.tod }; at = { ...home }; worldDirty = false; flags.snapNext = true; tools.done(); } };
+  // 改网址（后退）：ui 先按 hash 点了季节、时段按钮（hash 里有的才点）。没写的那一半还是进来时的，
+  //   state 里这时可能是正在拍的那一片，不能当成新的；收场时 stop() 按 at ≠ home 拨回去
+  const onHash = () => {
+    if (!on) return;
+    cancelJob();
+    const [se, td] = (location.hash || '').slice(1).split('-');
+    home = { se: Object.prototype.hasOwnProperty.call(SEASON, se) ? se : home.se, td: Object.prototype.hasOwnProperty.call(TOD, td) ? td : home.td };
+    state.season = home.se; state.tod = home.td; flags.snapNext = true;
+    tools.done();
+  };
   const onLost = () => { if (on) tools.done(); };
 
   /* ---------- 开始、结束 ---------- */

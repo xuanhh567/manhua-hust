@@ -937,9 +937,14 @@ export default {
     let frames = 0, moving = false, quietT = 0;
     const quiet = (ms) => { clearTimeout(quietT); document.body.classList.remove('paint-quiet'); if (ms) quietT = setTimeout(() => document.body.classList.add('paint-quiet'), ms); };
     const onDown = () => quiet(2500);
-    function shut(){ removeEventListener('pointerdown', onDown); quiet(0); lock(false); busy(false); }
+    // 画到一半 WebGL 上下文丢了（手机切后台、显存被收回）：抓好的成画、线稿这些贴图恢复后都是空的，接着放会是黑的，直接收场
+    const onLost = () => { if (phase && phase !== 'rest') tools.done(); };
+    function shut(){ removeEventListener('pointerdown', onDown); renderer.domElement.removeEventListener('webglcontextlost', onLost); quiet(0); lock(false); busy(false); }
     function begin(){
       outro?.();
+      // 自由视角锁着鼠标：放开，不然看不见光标、点不到「结束」，画的时候移动鼠标还会攒下一大截转角，活过来那一下镜头一跳
+      if (document.pointerLockElement) document.exitPointerLock?.();
+      renderer.domElement.addEventListener('webglcontextlost', onLost);
       phase = 'start'; t = 0; frames = 0; app.frozen = false; app.director = director; lock(true); busy(true);
       document.body.classList.remove('paint-end');
       addEventListener('pointerdown', onDown); quiet(2000);
